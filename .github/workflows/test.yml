@@ -1,0 +1,47 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  backend:
+    name: 后端测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: backend/package-lock.json
+
+      - name: 安装依赖
+        working-directory: backend
+        run: npm ci --legacy-peer-deps
+
+      - name: 类型检查
+        working-directory: backend
+        run: npx tsc --noEmit
+
+      - name: 单元测试
+        working-directory: backend
+        run: npm test
+
+  workflow-syntax:
+    name: Workflow 模板校验
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 校验 kai-job.yml 语法
+        run: |
+          python3 -c "
+          import sys, yaml
+          with open('templates/kai-job.yml') as f:
+              d = yaml.safe_load(f)
+          assert 'workflow_dispatch' in d[True] or 'workflow_dispatch' in d.get('on', {}), '缺少 workflow_dispatch'
+          print('templates/kai-job.yml 语法 OK')
+          "
