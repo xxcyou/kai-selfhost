@@ -1,0 +1,16 @@
+# 依赖
+node_modules/
+# Wrangler 本地状态
+.wrangler/
+# 机密（绝不提交）
+.dev.vars
+.admin_token
+.sync_priv.b64
+*.keystore
+*.jks
+release.properties
+# 本地数据库/日志
+*.log
+data.json
+# 构建产物
+dist/

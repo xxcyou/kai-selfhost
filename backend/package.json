@@ -1,0 +1,24 @@
+{
+  "name": "kai-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "db:init": "wrangler d1 execute kai --file=schema.sql --remote",
+    "db:init:local": "wrangler d1 execute kai --file=schema.sql --local"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "^0.23.0",
+    "@cloudflare/workers-types": "^5.20261201.1",
+    "@vitest/runner": "^4.1.12",
+    "@vitest/snapshot": "^4.1.12",
+    "typescript": "^5.7.0",
+    "vitest": "^4.1.12",
+    "wrangler": "^4.171.0"
+  }
+}

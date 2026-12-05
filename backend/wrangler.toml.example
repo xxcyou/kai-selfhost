@@ -1,0 +1,46 @@
+name = "kai-backend"
+main = "src/index.ts"
+compatibility_date = "2025-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+workers_dev = true
+
+# ─────────────────────────────────────────────────────────────
+# 1. 先创建资源，再把 ID 填进来（见 docs/DEPLOY.md）
+#    npx wrangler d1 create kai
+#    npx wrangler kv namespace create KV
+# ─────────────────────────────────────────────────────────────
+[[d1_databases]]
+binding = "DB"
+database_name = "kai"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+
+[[kv_namespaces]]
+binding = "KV"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+
+[vars]
+KAI_CHANNEL = "oss"
+AGREEMENT_VERSION = "2026-11-01"
+
+# Telegram 反代（可选，默认留空 = Worker 直连 api.telegram.org）
+# 实测 Cloudflare 边缘直连 Telegram 正常，一般不需要填。
+# 若你的网络环境确实连不上，填自己 Worker 域名的 /tg 前缀（见 docs/TELEGRAM.md）：
+#   TG_PROXY = "https://your-domain.com/tg"
+TG_PROXY = ""
+
+INLINE_MAX_BYTES = "65536"    # 超过这个大小走 Telegram 分片，否则存 D1
+CHUNK_BYTES = "8388608"       # 分片大小（Telegram 上传硬限 20MB）
+SYNC_QUOTA_BYTES = "52428800" # 单用户同步上限 50MB
+
+# ─────────────────────────────────────────────────────────────
+# 机密用 `npx wrangler secret put <NAME>` 写入，不要写在这里
+#   TG_BOT_TOKEN / TG_CHAT_ID / SYNC_PRIV_KEY_B64
+#   PROXY_KEY / PW_PEPPER / ADMIN_TOKEN / PBKDF2_ITER
+# ─────────────────────────────────────────────────────────────
+
+[triggers]
+crons = ["0 3 * * *"]   # 每天 03:00 UTC 清理 + 每日快照
+
+[observability]
+enabled = true

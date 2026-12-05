@@ -1,0 +1,109 @@
+# KAI 云端构建 · GitHub Actions 工作流模板
+#
+# 用法：
+#   1. 把这个文件放到**你自己的**仓库：.github/workflows/kai-job.yml
+#   2. 在 APP「我的 → 云端环境」里填：owner / repo / workflow=kai-job.yml / ref=main
+#   3. 绑定 PAT（Fine-grained，权限只要：Actions: Read and write + Metadata: Read）
+#
+# 平台只做两件事：收项目 zip（15 分钟 TTL）+ 给产物发反代票据。
+# 本 workflow 从 input_url 拉代码、构建、上传 artifact；token 全程在 APP 本地。
+
+name: kai-job
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: 'KAI 任务 ID'
+        required: true
+      capability:
+        description: '能力 id（android_build / native_build ...）'
+        required: true
+        default: 'android_build'
+      input_url:
+        description: '项目 zip 的下载地址（平台中转，15 分钟有效）'
+        required: true
+      output_name:
+        description: '产物文件名（可选）'
+        required: false
+        default: ''
+
+# 同一时间只跑一个，避免并发抢 Gradle 缓存
+concurrency:
+  group: kai-${{ github.event.inputs.job_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: 环境信息
+        run: |
+          echo "job=${{ github.event.inputs.job_id }}"
+          echo "capability=${{ github.event.inputs.capability }}"
+          df -h / | tail -1
+          free -m | head -2
+          nproc
+
+      - name: 拉取项目
+        run: |
+          set -e
+          curl -sSL --retry 3 --retry-delay 2 \
+            "${{ github.event.inputs.input_url }}" -o /tmp/in.zip
+          ls -lh /tmp/in.zip
+          mkdir -p /tmp/proj && unzip -q /tmp/in.zip -d /tmp/proj
+          echo "--- 项目结构（前 40 项）---"
+          find /tmp/proj -maxdepth 2 | head -40
+
+      - name: 安装 JDK 21
+        if: ${{ github.event.inputs.capability == 'android_build' }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: 安装 Android SDK
+        if: ${{ github.event.inputs.capability == 'android_build' }}
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-36 build-tools;36.0.0 platform-tools'
+
+      - name: Android 构建
+        if: ${{ github.event.inputs.capability == 'android_build' }}
+        working-directory: /tmp/proj
+        run: |
+          set -e
+          # 项目可能在子目录里
+          ROOT="$(dirname "$(find . -maxdepth 3 -name settings.gradle -o -name settings.gradle.kts | head -1)")"
+          [ -z "$ROOT" ] && ROOT="."
+          cd "$ROOT"
+          echo "构建根目录: $(pwd)"
+          chmod +x ./gradlew 2>/dev/null || true
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: 收集 APK
+        if: ${{ github.event.inputs.capability == 'android_build' }}
+        run: |
+          set -e
+          mkdir -p /tmp/out
+          find /tmp/proj -name "*.apk" -type f | head -5
+          APK="$(find /tmp/proj -name '*.apk' -type f | head -1)"
+          [ -z "$APK" ] && { echo "::error::没有产出 APK"; exit 1; }
+          NAME="${{ github.event.inputs.output_name }}"
+          [ -z "$NAME" ] && NAME="$(basename "$APK")"
+          cp "$APK" "/tmp/out/$NAME"
+          ls -lh /tmp/out
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: kai-output
+          path: /tmp/out/*
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: 清理
+        if: always()
+        run: rm -rf /tmp/in.zip /tmp/proj

@@ -1,0 +1,807 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KAI 管理后台</title>
+<style>
+:root{--bg:#0e1014;--panel:#161a21;--panel2:#1d222b;--line:#2a303b;--text:#e7e9ef;--dim:#8b93a6;
+--accent:#4f8cff;--ok:#2fbf71;--warn:#e8a33d;--err:#e5484d;--r:10px}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:13.5px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif}
+a{color:var(--accent);text-decoration:none}
+.hide{display:none!important}
+.wrap{max-width:1400px;margin:0 auto;padding:0 18px 60px}
+/* layout */
+.shell{display:flex;min-height:100vh}
+.side{width:200px;flex:0 0 200px;background:var(--panel);border-right:1px solid var(--line);padding:18px 12px;position:sticky;top:0;height:100vh;overflow:auto}
+.logo{font-weight:600;font-size:15px;padding:0 8px 16px;letter-spacing:.02em}
+.logo small{display:block;color:var(--dim);font-weight:400;font-size:11px;margin-top:2px}
+.nav{display:flex;flex-direction:column;gap:2px}
+.nav button{all:unset;cursor:pointer;padding:9px 12px;border-radius:8px;color:var(--dim);font-size:13.5px;display:flex;gap:9px;align-items:center}
+.nav button:hover{background:var(--panel2);color:var(--text)}
+.nav button.on{background:var(--panel2);color:#fff;box-shadow:inset 2px 0 0 var(--accent)}
+.main{flex:1;min-width:0;padding:20px 22px}
+.top{display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;gap:12px;flex-wrap:wrap}
+h2{margin:0;font-size:17px;font-weight:600}
+.muted{color:var(--dim)}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+/* cards */
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:16px;margin-bottom:14px}
+.card h3{margin:0 0 12px;font-size:14px;font-weight:600}
+.grid{display:grid;gap:10px}
+.g2{grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}
+.g3{grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}
+.g4{grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}
+.stat{background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:13px 14px}
+.stat .k{color:var(--dim);font-size:11.5px;margin-bottom:5px;text-transform:uppercase;letter-spacing:.04em}
+.stat .v{font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}
+.stat .v small{font-size:12px;color:var(--dim);font-weight:400;margin-left:3px}
+/* table */
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap;vertical-align:middle}
+th{color:var(--dim);font-weight:500;font-size:11.5px;text-transform:uppercase;letter-spacing:.04em;position:sticky;top:0;background:var(--panel);z-index:1}
+tr:hover td{background:#1a1f27}
+.tw{overflow:auto;max-height:60vh;border:1px solid var(--line);border-radius:9px}
+/* forms */
+input,select,textarea{font:inherit;background:#0b0d11;border:1px solid var(--line);color:var(--text);border-radius:8px;padding:7px 10px;outline:none}
+input:focus,select:focus,textarea:focus{border-color:var(--accent)}
+input[type=checkbox]{width:auto}
+button{font:inherit;background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:6px 12px;cursor:pointer;transition:.15s}
+button:hover{border-color:var(--accent);color:#fff}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.primary:hover{filter:brightness(1.1)}
+button.danger{border-color:#5a2a2d;color:#ff9a9d}
+button.danger:hover{background:#3a1b1e}
+button.sm{padding:4px 9px;font-size:12px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.sp{justify-content:space-between}
+/* tags */
+.tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;border:1px solid var(--line);color:var(--dim)}
+.tag.pro{background:#14301f;border-color:#2a5a3a;color:#7ee0a4}
+.tag.ban{background:#3a1b1e;border-color:#5a2a2d;color:#ff9a9d}
+.tag.warn{background:#33290f;border-color:#5a4a1f;color:#e8c07d}
+.tag.info{background:#16233a;border-color:#2a3f5a;color:#8fb8ff}
+/* bars */
+.bar{height:6px;background:#0b0d11;border-radius:4px;overflow:hidden}
+.bar>i{display:block;height:100%;background:var(--accent);border-radius:4px}
+/* chart */
+.chart{display:flex;align-items:flex-end;gap:3px;height:120px;padding-top:8px}
+.chart .col{flex:1;display:flex;flex-direction:column;justify-content:flex-end;gap:2px;min-width:6px;position:relative}
+.chart .col i{display:block;background:var(--accent);border-radius:2px 2px 0 0;min-height:1px;opacity:.85}
+.chart .col i.b{background:var(--ok)}
+.chart .col:hover i{opacity:1}
+.chart-x{display:flex;gap:3px;margin-top:4px}
+.chart-x span{flex:1;text-align:center;font-size:10px;color:var(--dim);min-width:6px}
+/* login */
+.login{max-width:400px;margin:14vh auto}
+.login h1{font-size:19px;margin:0 0 4px}
+/* modal */
+.mask{position:fixed;inset:0;background:#0009;display:flex;align-items:center;justify-content:center;z-index:50;padding:20px}
+.modal{background:var(--panel);border:1px solid var(--line);border-radius:14px;max-width:760px;width:100%;max-height:86vh;overflow:auto;padding:20px}
+.modal h3{margin:0 0 14px;font-size:16px}
+.kv{display:grid;grid-template-columns:150px 1fr;gap:6px 12px;font-size:13px}
+.kv .k{color:var(--dim)}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#1d222b;border:1px solid var(--line);padding:10px 18px;border-radius:10px;z-index:99;font-size:13px}
+.toast.err{border-color:#5a2a2d;color:#ff9a9d}
+.foot{color:var(--dim);font-size:11.5px;text-align:center;padding:24px 0}
+/* ============ 移动端适配 ============ */
+@media(max-width:900px){
+  .shell{flex-direction:column}
+  .side{width:100%;flex:none;height:auto;position:sticky;top:0;z-index:20;
+    border-right:none;border-bottom:1px solid var(--line);padding:6px 8px;
+    display:flex;align-items:center;gap:6px;overflow-x:auto;background:var(--panel);
+    -webkit-overflow-scrolling:touch;scrollbar-width:none}
+  .side::-webkit-scrollbar{display:none}
+  .side .logo{display:none}
+  .side>div:last-child{margin:0!important;padding:0!important;flex:none}
+  .nav{flex-direction:row;gap:5px;flex:1;overflow-x:auto;padding:0;
+    -webkit-overflow-scrolling:touch;scrollbar-width:none}
+  .nav::-webkit-scrollbar{display:none}
+  .nav button{white-space:nowrap;padding:8px 12px;font-size:13px;flex:none;
+    min-height:36px;display:inline-flex;align-items:center}
+  .main{padding:12px 10px 40px;width:100%;max-width:100%;overflow-x:hidden}
+  .top{position:static;padding:0;margin-bottom:12px;gap:8px}
+  h2{font-size:16px}
+  #hostInfo{font-size:10px!important;word-break:break-all}
+  .card{padding:12px;border-radius:10px;margin-bottom:10px;max-width:100%}
+  .card h3{font-size:13.5px}
+  /* 指标卡：两列 */
+  .g4{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .g3{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .g2{grid-template-columns:1fr;gap:8px}
+  .stat{padding:10px 11px;min-width:0}
+  .stat .v{font-size:18px;word-break:break-all}
+  .stat .k{font-size:10.5px}
+  /* 表格：移动端转卡片（每行一张卡，左侧字段名） */
+  .tw{max-height:none;overflow:visible;max-width:100%;border:none;border-radius:0}
+  .tw table{min-width:0;width:100%}
+  .tw thead{display:none}
+  .tw tbody,.tw tr,.tw td{display:block;width:100%}
+  .tw tr{background:var(--panel2);border:1px solid var(--line);border-radius:10px;
+    padding:9px 11px;margin-bottom:8px}
+  .tw tr:hover td{background:transparent}
+  .tw td{border:none;padding:2.5px 0;white-space:normal;word-break:break-word;
+    display:flex;gap:8px;align-items:flex-start;font-size:12.5px}
+  .tw td::before{content:attr(data-label);color:var(--dim);font-size:11px;
+    min-width:56px;flex:0 0 56px;padding-top:1px}
+  .tw td[data-label=""]::before,.tw td:not([data-label])::before{display:none}
+  .tw td:empty{display:none}
+  .tw td .row{gap:6px}
+  .tw td .tag{margin-top:1px}
+  /* 表单 */
+  input,select,textarea{width:100%;min-width:0;font-size:14px}
+  .row{gap:6px}
+  .row>input,.row>select{flex:1 1 130px;width:auto}
+  button{min-height:34px;padding:7px 12px}
+  button.sm{min-height:30px;padding:5px 9px;font-size:12px}
+  /* 键值表：竖排 */
+  .kv{grid-template-columns:1fr;gap:2px 0}
+  .kv .k{margin-top:8px;font-size:11px}
+  .kv .k:first-child{margin-top:0}
+  /* 图表 */
+  .chart{height:84px;gap:2px}
+  .chart-x span{font-size:9px}
+  /* 弹窗全屏 */
+  .mask{padding:0;align-items:stretch}
+  .modal{max-width:100%;width:100%;max-height:100dvh;height:100dvh;border-radius:0;
+    padding:14px;display:flex;flex-direction:column}
+  .modal .tw{max-height:40vh}
+  .login{margin:8vh 12px;max-width:100%}
+  .toast{left:10px;right:10px;transform:none;bottom:12px;text-align:center}
+  .foot{font-size:10.5px;padding:16px 0}
+}
+@media(max-width:420px){
+  .g4,.g3{grid-template-columns:1fr}
+  .main{padding:10px 8px 32px}
+  .nav button{padding:7px 10px;font-size:12.5px}
+}
+</style>
+</head>
+<body>
+
+<div id="loginView" class="login card">
+  <h1>KAI 管理后台</h1>
+  <div class="muted" style="margin-bottom:14px;font-size:12.5px">输入管理员令牌进入</div>
+  <div class="row"><input id="tok" type="password" placeholder="ADMIN_TOKEN" style="flex:1;min-width:0">
+  <button class="primary" onclick="doLogin()">进入</button></div>
+  <div id="loginErr" style="color:var(--err);margin-top:10px;font-size:12.5px"></div>
+</div>
+
+<div id="app" class="shell hide">
+  <aside class="side">
+    <div class="logo">KAI<small>管理后台</small></div>
+    <div class="nav" id="nav"></div>
+    <div style="margin-top:20px;padding:0 8px">
+      <button class="sm" style="width:100%" onclick="doLogout()">退出登录</button>
+    </div>
+  </aside>
+  <main class="main">
+    <div class="top">
+      <h2 id="pageTitle">概览</h2>
+      <div class="row">
+        <span class="muted mono" id="hostInfo" style="font-size:11px"></span>
+        <button class="sm" onclick="refresh()">刷新</button>
+      </div>
+    </div>
+    <div id="view"></div>
+    <div class="foot">KAI 自建后端 · Cloudflare Workers + D1 + Telegram</div>
+  </main>
+</div>
+
+<script>
+/* ---------------- 基础 ---------------- */
+let T = localStorage.getItem('kai_admin_session') || '';
+let ROLE = localStorage.getItem('kai_admin_role') || '';
+const canWrite = () => ROLE !== 'viewer';
+const isRootRole = () => ROLE === 'root';
+let cur = 'overview';
+let cache = {};
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtB = n => { n=Number(n)||0; if(n<1024)return n+' B'; if(n<1048576)return (n/1024).toFixed(1)+' KB';
+  if(n<1073741824)return (n/1048576).toFixed(1)+' MB'; return (n/1073741824).toFixed(2)+' GB'; };
+const fmtT = ms => ms? new Date(Number(ms)).toLocaleString('zh-CN',{hour12:false}) : '—';
+const fmtD = ms => ms? new Date(Number(ms)).toISOString().slice(0,10) : '—';
+const ago = ms => { if(!ms) return '—'; const d=Date.now()-Number(ms);
+  if(d<60000)return '刚刚'; if(d<3600000)return Math.floor(d/60000)+' 分钟前';
+  if(d<86400000)return Math.floor(d/3600000)+' 小时前'; return Math.floor(d/86400000)+' 天前'; };
+
+function toast(msg, isErr){ const d=document.createElement('div'); d.className='toast'+(isErr?' err':'');
+  d.textContent=msg; document.body.appendChild(d); setTimeout(()=>d.remove(), 2600); }
+
+async function api(path, opts={}){
+  const r = await fetch(path, {...opts, headers:{'Authorization':'Bearer '+T,'Content-Type':'application/json',...(opts.headers||{})}});
+  if(r.status===401){ doLogout(); throw new Error('凭据已过期'); }
+  const ct = r.headers.get('Content-Type')||'';
+  if(!ct.includes('json')){ const t=await r.text(); if(!r.ok) throw new Error(t.slice(0,200)); return t; }
+  const j = await r.json();
+  if(!r.ok) throw new Error(j.message||('HTTP '+r.status));
+  return j;
+}
+
+/* ---------------- 登录 ---------------- */
+async function doLogin(){
+  const raw = $('tok').value.trim(); if(!raw) return;
+  $('loginErr').textContent='';
+  try{
+    const r = await fetch('/api/admin/login',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({token:raw,label:'admin'})});
+    const j = await r.json();
+    if(!r.ok) throw new Error(j.message||'登录失败');
+    T = j.session; localStorage.setItem('kai_admin_session', T);
+    ROLE = 'root'; localStorage.setItem('kai_admin_role', ROLE);
+    boot();
+  }catch(e){ $('loginErr').textContent = e.message; }
+}
+function doLogout(){ localStorage.removeItem('kai_admin_session'); localStorage.removeItem('kai_admin_role'); T=''; ROLE='';
+  $('app').classList.add('hide'); $('loginView').classList.remove('hide'); }
+
+/* ---------------- 导航 ---------------- */
+const PAGES = [
+  ['overview','概览','◧'], ['users','用户','☰'], ['codes','兑换码','✦'],
+  ['announce','公告','✎'], ['audit','审计日志','⌘'], ['errors','错误','⚠'],
+  ['admins','管理员','⛨'], ['system','系统','⚙'],
+];
+function renderNav(){
+  $('nav').innerHTML = PAGES.map(([k,label,icon])=>
+    `<button class="${cur===k?'on':''}" onclick="go('${k}')">${icon} ${label}</button>`).join('');
+}
+function go(k){
+  cur=k; renderNav();
+  $('pageTitle').textContent = PAGES.find(p=>p[0]===k)[1];
+  // 窄屏横向导航：把当前项滚进视野
+  const btn = $('nav').querySelector('.on');
+  if(btn && btn.scrollIntoView) btn.scrollIntoView({inline:'center', block:'nearest'});
+  render();
+}
+function refresh(){ render(); }
+
+async function render(){
+  const v = $('view');
+  v.innerHTML = '<div class="card muted">加载中…</div>';
+  try{
+    if(cur==='overview') await viewOverview(v);
+    else if(cur==='users') await viewUsers(v);
+    else if(cur==='codes') await viewCodes(v);
+    else if(cur==='announce') await viewAnnounce(v);
+    else if(cur==='audit') await viewAudit(v);
+    else if(cur==='errors') await viewErrors(v);
+    else if(cur==='admins') await viewAdmins(v);
+    else if(cur==='system') await viewSystem(v);
+  }catch(e){ v.innerHTML = `<div class="card" style="color:var(--err)">${esc(e.message)}</div>`; }
+}
+
+/* ---------------- 概览 ---------------- */
+async function viewOverview(v){
+  const [o, t] = await Promise.all([api('/api/admin/overview'), api('/api/admin/stats/trend?days=14')]);
+  cache.overview=o; cache.trend=t;
+  const cards = [
+    ['用户总数', o.users], ['会员', o.pro_users], ['免费', o.free_users],
+    ['今日新增', o.new_today], ['7日新增', o.new_week], ['24h 活跃', o.active_users_24h],
+    ['在线会话', o.sessions], ['同步条目', o.sync_items],
+    ['同步体积', fmtB(o.sync_bytes)], ['构建次数', o.runs_total],
+  ];
+  const maxSync = Math.max(1, ...t.series.map(x=>x.sync_items||0));
+  v.innerHTML = `
+  <div class="grid g4" style="margin-bottom:14px">
+    ${cards.map(([k,val])=>`<div class="stat"><div class="k">${k}</div><div class="v">${esc(val)}</div></div>`).join('')}
+  </div>
+
+  <div class="card">
+    <h3>近 14 天趋势</h3>
+    <div class="chart">
+      ${t.series.map(x=>`<div class="col" title="${x.day}\n注册 ${x.signups}\n同步 ${x.sync_items} 条">
+        <i style="height:${Math.round((x.sync_items||0)/maxSync*100)}%"></i>
+        <i class="b" style="height:${Math.round((x.signups||0)/Math.max(1,...t.series.map(y=>y.signups))*100)}%"></i>
+      </div>`).join('')}
+    </div>
+    <div class="chart-x">${t.series.map(x=>`<span>${x.day.slice(5)}</span>`).join('')}</div>
+    <div class="row" style="margin-top:10px;font-size:12px" class="muted">
+      <span class="tag info">蓝=同步条目</span><span class="tag pro">绿=注册</span>
+    </div>
+  </div>
+
+  <div class="grid g2">
+    <div class="card">
+      <h3>同步数据分布</h3>
+      ${o.sync_by_kind.length ? `<div class="tw"><table><thead><tr><th>类型</th><th>条目</th><th>体积</th><th style="width:35%">占比</th></tr></thead><tbody>
+        ${o.sync_by_kind.map(k=>`<tr><td data-label="类型" class="mono">${esc(k.kind)}</td><td data-label="条目">${k.n}</td><td data-label="体积">${fmtB(k.bytes)}</td>
+          <td data-label="占比"><div class="bar"><i style="width:${Math.round((k.bytes/Math.max(1,o.sync_bytes))*100)}%"></i></div></td></tr>`).join('')}
+      </tbody></table></div>` : '<div class="muted">暂无数据</div>'}
+    </div>
+    <div class="card">
+      <h3>最近注册</h3>
+      <div class="tw"><table><tbody>
+        ${o.recent_users.map(u=>`<tr><td data-label="邮箱">${esc(u.email)}</td><td data-label="注册" class="muted">${ago(u.created_at)}</td></tr>`).join('') || '<tr><td class="muted">暂无</td></tr>'}
+      </tbody></table></div>
+    </div>
+  </div>`;
+}
+
+/* ---------------- 用户 ---------------- */
+let uPage=0, uQuery='', uFilter='all';
+async function viewUsers(v){
+  const d = await api(`/api/admin/users?page=${uPage}&size=30&q=${encodeURIComponent(uQuery)}&filter=${uFilter}`);
+  cache.users=d;
+  const totalPages = Math.max(1, Math.ceil(d.total/30));
+  v.innerHTML = `
+  <div class="card">
+    <div class="row sp" style="margin-bottom:12px">
+      <div class="row">
+        <input id="uq" placeholder="搜索邮箱" value="${esc(uQuery)}" style="width:220px"
+          onkeydown="if(event.key==='Enter'){uQuery=this.value;uPage=0;render()}">
+        <select id="uf" onchange="uFilter=this.value;uPage=0;render()">
+          ${['all','pro','free','banned'].map(f=>`<option value="${f}" ${uFilter===f?'selected':''}>${
+            {all:'全部',pro:'会员',free:'免费',banned:'封禁'}[f]}</option>`).join('')}
+        </select>
+        <button onclick="uQuery=document.getElementById('uq').value;uPage=0;render()">搜索</button>
+      </div>
+      <span class="muted">共 ${d.total} 人</span>
+    </div>
+    <div class="tw"><table><thead><tr>
+      <th>邮箱</th><th>状态</th><th>同步</th><th>话题</th><th>会话</th><th>最后活跃</th><th>注册</th><th>操作</th>
+    </tr></thead><tbody>
+      ${d.users.map(u=>`<tr>
+        <td data-label="邮箱">${esc(u.email)}${u.note?`<span class="tag warn" style="margin-left:6px" title="${esc(u.note)}">备注</span>`:''}</td>
+        <td data-label="状态">${u.banned?'<span class="tag ban">封禁</span>':(u.is_pro?'<span class="tag pro">PRO</span>':'<span class="tag">FREE</span>')}</td>
+        <td data-label="同步">${u.sync_items} 条 · ${fmtB(u.sync_bytes)}</td>
+        <td data-label="话题" class="mono">${u.thread_id?'#'+u.thread_id:'—'}</td>
+        <td data-label="会话">${u.sessions}</td>
+        <td data-label="活跃" class="muted">${ago(u.last_seen)}</td>
+        <td data-label="注册" class="muted">${fmtD(u.created_at)}</td>
+        <td data-label="" class="row">
+          <button class="sm" onclick="openUser('${esc(u.id)}')">详情</button>
+          ${canWrite()?`<button class="sm" onclick="grantUser('${esc(u.id)}',365)">+1年</button>
+          <button class="sm danger" onclick="banUser('${esc(u.id)}',${u.banned?0:1})">${u.banned?'解封':'封禁'}</button>`:''}
+        </td>
+      </tr>`).join('') || '<tr><td colspan="8" class="muted">没有用户</td></tr>'}
+    </tbody></table></div>
+    <div class="row sp" style="margin-top:12px">
+      <span class="muted">第 ${uPage+1} / ${totalPages} 页</span>
+      <div class="row">
+        <button class="sm" ${uPage<=0?'disabled':''} onclick="uPage--;render()">上一页</button>
+        <button class="sm" ${uPage>=totalPages-1?'disabled':''} onclick="uPage++;render()">下一页</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+async function grantUser(id, days){
+  if(!confirm(`开通/续期 ${days} 天会员？`)) return;
+  await api(`/api/admin/users/${encodeURIComponent(id)}/membership`,{method:'POST',body:JSON.stringify({days})});
+  toast('已开通'); render();
+}
+async function banUser(id, v){
+  if(!confirm(v?'封禁并踢下线？':'解除封禁？')) return;
+  await api(`/api/admin/users/${encodeURIComponent(id)}/ban`,{method:'POST',body:JSON.stringify({banned:!!v})});
+  toast(v?'已封禁':'已解封'); render();
+}
+
+async function openUser(id){
+  const d = await api(`/api/admin/users/${encodeURIComponent(id)}`);
+  const sync = await api(`/api/admin/users/${encodeURIComponent(id)}/sync?size=20`);
+  const u=d.user;
+  const m = document.createElement('div'); m.className='mask';
+  m.onclick = e => { if(e.target===m) m.remove(); };
+  m.innerHTML = `<div class="modal">
+    <div class="row sp" style="margin-bottom:14px">
+      <h3 style="margin:0">${esc(u.email)}</h3>
+      <button class="sm" onclick="this.closest('.mask').remove()">关闭</button>
+    </div>
+    <div class="kv" style="margin-bottom:16px">
+      <div class="k">用户 ID</div><div class="mono">${esc(u.id)}</div>
+      <div class="k">状态</div><div>${u.banned?'<span class="tag ban">封禁</span>':(u.is_pro?'<span class="tag pro">PRO</span>':'<span class="tag">FREE</span>')}
+        ${u.expires_at?`<span class="muted">到期 ${fmtT(u.expires_at)}</span>`:''}</div>
+      <div class="k">注册</div><div>${fmtT(u.created_at)}</div>
+      <div class="k">同步</div><div>${d.sync.items} 条 · ${fmtB(d.sync.bytes)}</div>
+      <div class="k">存储话题</div><div class="mono">${d.storage?('#'+d.storage.thread_id+' ('+esc(d.storage.note)+')'):'未分配'}</div>
+      <div class="k">协议版本</div><div class="mono">${esc(u.agreement_version||'—')}</div>
+      ${d.note?`<div class="k">备注</div><div>${esc(d.note.note)} <span class="tag">${esc(d.note.tags)}</span></div>`:''}
+    </div>
+    <div class="row" style="margin-bottom:16px">
+      <button class="sm" onclick="grantUser('${esc(u.id)}',365);this.closest('.mask').remove()">+1年</button>
+      <button class="sm" onclick="grantUser('${esc(u.id)}',30);this.closest('.mask').remove()">+30天</button>
+      <button class="sm" onclick="api('/api/admin/users/${esc(u.id)}/membership',{method:'POST',body:JSON.stringify({plan:'free'})}).then(()=>{toast('已降级');render()});this.closest('.mask').remove()">降级</button>
+      <button class="sm" onclick="api('/api/admin/users/${esc(u.id)}/kick',{method:'POST',body:'{}'}).then(()=>toast('已强制下线'))">强制下线</button>
+      <button class="sm" onclick="resetTopic('${esc(u.id)}');this.closest('.mask').remove()">重置话题</button>
+      <button class="sm" onclick="editNote('${esc(u.id)}')">编辑备注</button>
+      <button class="sm" onclick="location.href='/api/admin/users/${esc(u.id)}/export'">导出 JSON</button>
+      <button class="sm danger" onclick="if(confirm('删除该用户全部同步数据？'))api('/api/admin/users/${esc(u.id)}/sync',{method:'DELETE'}).then(r=>{toast('已删除 '+r.removed+' 条');this.closest('.mask').remove();render()})">清空同步</button>
+    </div>
+    <h3 style="font-size:14px">同步条目（最近 20）</h3>
+    <div class="tw" style="max-height:260px"><table><thead><tr><th>kind</th><th>key</th><th>rev</th><th>大小</th><th>分片</th><th>更新</th><th></th></tr></thead><tbody>
+      ${sync.items.map(s=>`<tr>
+        <td class="mono">${esc(s.kind)}</td><td class="mono">${esc(String(s.key).slice(0,28))}</td>
+        <td>${s.rev}</td><td>${fmtB(s.total_size)}</td>
+        <td>${s.inline?'内联':s.chunks+' 片'}</td><td class="muted">${ago(s.updated_at)}</td>
+        <td><button class="sm danger" onclick="delSync('${esc(u.id)}','${esc(s.kind)}','${esc(s.key)}',this)">删</button></td>
+      </tr>`).join('') || '<tr><td colspan="7" class="muted">无</td></tr>'}
+    </tbody></table></div>
+    <h3 style="font-size:14px;margin-top:16px">最近登录</h3>
+    <div class="tw" style="max-height:180px"><table><thead><tr><th>时间</th><th>结果</th><th>IP</th></tr></thead><tbody>
+      ${(d.login_history||[]).map(l=>`<tr><td class="muted">${fmtT(l.ts)}</td>
+        <td>${l.ok?'<span class="tag pro">成功</span>':'<span class="tag ban">失败</span>'}</td>
+        <td class="mono">${esc(l.ip||'—')}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">无记录</td></tr>'}
+    </tbody></table></div>
+  </div>`;
+  document.body.appendChild(m);
+}
+async function delSync(uid, kind, key, btn){
+  if(!confirm('删除该条目？')) return;
+  await api(`/api/admin/users/${encodeURIComponent(uid)}/sync?kind=${encodeURIComponent(kind)}&key=${encodeURIComponent(key)}`,{method:'DELETE'});
+  btn.closest('tr').remove(); toast('已删除');
+}
+async function resetTopic(id){
+  await api(`/api/admin/users/${encodeURIComponent(id)}/reset-topic`,{method:'POST',body:'{}'});
+  toast('话题已重置，下次同步重建');
+}
+async function editNote(id){
+  const note = prompt('备注'); if(note===null) return;
+  const tags = prompt('标签（逗号分隔）','') ?? '';
+  await api(`/api/admin/users/${encodeURIComponent(id)}/note`,{method:'POST',body:JSON.stringify({note,tags})});
+  toast('已保存');
+}
+
+/* ---------------- 兑换码 ---------------- */
+let cPage=0, cBatch='', cStatus='';
+async function viewCodes(v){
+  const d = await api(`/api/admin/codes?page=${cPage}&size=50&batch=${encodeURIComponent(cBatch)}&status=${cStatus}`);
+  const tp = Math.max(1, Math.ceil(d.total/50));
+  v.innerHTML = `
+  <div class="grid g4" style="margin-bottom:14px">
+    <div class="stat"><div class="k">总数</div><div class="v">${d.stats.total}</div></div>
+    <div class="stat"><div class="k">未使用</div><div class="v" style="color:var(--ok)">${d.stats.unused}</div></div>
+    <div class="stat"><div class="k">已使用</div><div class="v">${d.stats.used}</div></div>
+    <div class="stat"><div class="k">已禁用</div><div class="v" style="color:var(--warn)">${d.stats.disabled}</div></div>
+  </div>
+  <div class="card">
+    <div class="row sp" style="margin-bottom:12px">
+      <h3 style="margin:0">生成</h3>
+    </div>
+    <div class="row">
+      <label class="muted">数量</label><input id="gCount" type="number" value="10" min="1" max="500" style="width:90px">
+      <label class="muted">天数</label><input id="gDays" type="number" value="365" min="1" max="3650" style="width:100px">
+      <label class="muted">次数</label><input id="gUses" type="number" value="1" min="1" max="100" style="width:80px">
+      ${canWrite()?'<button class="primary" onclick="genCodes()">生成</button>':''}
+      <button onclick="location.href='/api/admin/codes/export'">导出未使用</button>
+    </div>
+    <div id="genOut" style="margin-top:12px"></div>
+  </div>
+  <div class="card">
+    <div class="row sp" style="margin-bottom:12px">
+      <div class="row">
+        <select onchange="cStatus=this.value;cPage=0;render()">
+          ${[['','全部'],['unused','未使用'],['used','已使用'],['disabled','已禁用']]
+            .map(([k,l])=>`<option value="${k}" ${cStatus===k?'selected':''}>${l}</option>`).join('')}
+        </select>
+        <select onchange="cBatch=this.value;cPage=0;render()">
+          <option value="">全部批次</option>
+          ${d.batches.map(b=>`<option value="${esc(b.batch)}" ${cBatch===b.batch?'selected':''}>${esc(b.batch)} (${b.used}/${b.n})</option>`).join('')}
+        </select>
+      </div>
+      <span class="muted">共 ${d.total} 个</span>
+    </div>
+    <div class="tw"><table><thead><tr>
+      <th>兑换码</th><th>天数</th><th>批次</th><th>状态</th><th>使用</th><th>创建</th><th>操作</th>
+    </tr></thead><tbody>
+      ${d.items.map(c=>`<tr>
+        <td data-label="兑换码" class="mono">${esc(c.code)}</td><td data-label="天数">${c.days}</td>
+        <td data-label="批次" class="mono muted">${esc(c.batch)}</td>
+        <td data-label="状态">${c.disabled?'<span class="tag warn">禁用</span>':(c.used_count>=c.max_uses?'<span class="tag">已用</span>':'<span class="tag pro">可用</span>')}</td>
+        <td data-label="使用">${c.used_count}/${c.max_uses}</td>
+        <td data-label="创建" class="muted">${fmtD(c.created_at)}</td>
+        <td data-label="" class="row">
+          <button class="sm" onclick="navigator.clipboard.writeText('${esc(c.code)}').then(()=>toast('已复制'))">复制</button>
+          <button class="sm" onclick="toggleCode('${esc(c.code)}',${c.disabled?0:1})">${c.disabled?'启用':'禁用'}</button>
+          <button class="sm danger" onclick="delCode('${esc(c.code)}')">删</button>
+        </td>
+      </tr>`).join('') || '<tr><td colspan="7" class="muted">没有兑换码</td></tr>'}
+    </tbody></table></div>
+    <div class="row sp" style="margin-top:12px">
+      <span class="muted">第 ${cPage+1} / ${tp} 页</span>
+      <div class="row">
+        <button class="sm" ${cPage<=0?'disabled':''} onclick="cPage--;render()">上一页</button>
+        <button class="sm" ${cPage>=tp-1?'disabled':''} onclick="cPage++;render()">下一页</button>
+      </div>
+    </div>
+  </div>`;
+}
+async function genCodes(){
+  const count = +$('gCount').value, days = +$('gDays').value, max_uses = +$('gUses').value;
+  const r = await api('/api/admin/codes/generate',{method:'POST',body:JSON.stringify({count,days,max_uses})});
+  $('genOut').innerHTML = `<div class="muted" style="margin-bottom:8px">批次 ${esc(r.batch)} · ${r.count} 个</div>
+    <textarea readonly style="width:100%;height:110px;font-family:monospace">${r.codes.join('\n')}</textarea>
+    <div class="row" style="margin-top:8px">
+      <button class="sm" onclick="navigator.clipboard.writeText(\`${r.codes.join('\n')}\`).then(()=>toast('已复制全部'))">复制全部</button>
+      <button class="sm" onclick="location.href='/api/admin/codes/export?batch=${encodeURIComponent(r.batch)}'">下载</button>
+    </div>`;
+  toast('已生成 '+r.count+' 个');
+  setTimeout(render, 300);
+}
+async function toggleCode(code, v){
+  await api(`/api/admin/codes/${encodeURIComponent(code)}/disable`,{method:'POST',body:JSON.stringify({disabled:!!v})});
+  render();
+}
+async function delCode(code){
+  if(!confirm('删除该兑换码？')) return;
+  await api(`/api/admin/codes/${encodeURIComponent(code)}`,{method:'DELETE'});
+  render();
+}
+
+/* ---------------- 公告 ---------------- */
+async function viewAnnounce(v){
+  const d = await api('/api/admin/announcements');
+  v.innerHTML = `
+  <div class="card">
+    <div class="row sp" style="margin-bottom:12px"><h3 style="margin:0">公告</h3>
+      ${canWrite()?'<button class="primary" onclick="addAnn()">新增</button>':''}</div>
+    <div class="tw"><table><thead><tr><th>ID</th><th>标题</th><th>内容</th><th>级别</th><th>日期</th><th>状态</th><th></th></tr></thead><tbody>
+      ${d.items.map(a=>`<tr>
+        <td data-label="ID" class="mono">${esc(a.id)}</td><td data-label="标题">${esc(a.title)}</td>
+        <td data-label="内容" class="muted" style="max-width:280px;overflow:hidden;text-overflow:ellipsis">${esc(a.body)}</td>
+        <td data-label="级别"><span class="tag ${a.level==='error'?'ban':a.level==='warn'?'warn':'info'}">${esc(a.level)}</span></td>
+        <td data-label="日期" class="muted">${esc(a.created)}</td>
+        <td data-label="状态">${a.active?'<span class="tag pro">显示</span>':'<span class="tag">隐藏</span>'}</td>
+        <td data-label="" class="row">
+          <button class="sm" onclick="toggleAnn('${esc(a.id)}',${a.active?0:1})">${a.active?'隐藏':'显示'}</button>
+          <button class="sm danger" onclick="delAnn('${esc(a.id)}')">删</button>
+        </td>
+      </tr>`).join('') || '<tr><td colspan="7" class="muted">暂无公告</td></tr>'}
+    </tbody></table></div>
+  </div>`;
+}
+async function addAnn(){
+  const title = prompt('公告标题'); if(!title) return;
+  const body = prompt('公告内容','') ?? '';
+  const level = prompt('级别 info/warn/error','info') ?? 'info';
+  await api('/api/admin/announcements',{method:'POST',body:JSON.stringify({title,body,level})});
+  render();
+}
+async function toggleAnn(id, active){
+  await api('/api/admin/announcements',{method:'POST',body:JSON.stringify({id,title:'',active:!!active})});
+  render();
+}
+async function delAnn(id){
+  if(!confirm('删除？')) return;
+  await api(`/api/admin/announcements?id=${encodeURIComponent(id)}`,{method:'DELETE'});
+  render();
+}
+
+/* ---------------- 审计 ---------------- */
+let aPage=0, aQ='';
+async function viewAudit(v){
+  const d = await api(`/api/admin/audit?page=${aPage}&size=60&action=${encodeURIComponent(aQ)}`);
+  const tp = Math.max(1, Math.ceil(d.total/60));
+  v.innerHTML = `
+  <div class="card">
+    <div class="row sp" style="margin-bottom:12px">
+      <div class="row">
+        <input placeholder="按动作过滤（如 user.ban）" value="${esc(aQ)}" style="width:240px"
+          onkeydown="if(event.key==='Enter'){aQ=this.value;aPage=0;render()}">
+        <button onclick="aQ=document.querySelector('input[placeholder^=\\'按动作\\']').value;aPage=0;render()">过滤</button>
+      </div>
+      <span class="muted">共 ${d.total} 条</span>
+    </div>
+    <div class="tw"><table><thead><tr><th>时间</th><th>操作者</th><th>动作</th><th>对象</th><th>详情</th><th>IP</th></tr></thead><tbody>
+      ${d.items.map(l=>`<tr>
+        <td data-label="时间" class="muted">${fmtT(l.ts)}</td>
+        <td data-label="操作者">${esc(l.actor)}</td>
+        <td data-label="动作" class="mono">${esc(l.action)}</td>
+        <td data-label="对象" class="mono muted">${esc(l.target_type)}${l.target_id?':'+esc(String(l.target_id).slice(0,18)):''}</td>
+        <td data-label="详情" class="muted" style="max-width:320px;overflow:hidden;text-overflow:ellipsis">${esc(l.detail)}</td>
+        <td data-label="IP" class="mono muted">${esc(l.ip||'—')}</td>
+      </tr>`).join('') || '<tr><td colspan="6" class="muted">暂无日志</td></tr>'}
+    </tbody></table></div>
+    <div class="row sp" style="margin-top:12px">
+      <span class="muted">第 ${aPage+1} / ${tp} 页</span>
+      <div class="row">
+        <button class="sm" ${aPage<=0?'disabled':''} onclick="aPage--;render()">上一页</button>
+        <button class="sm" ${aPage>=tp-1?'disabled':''} onclick="aPage++;render()">下一页</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+/* ---------------- 错误 ---------------- */
+let ePage=0, eSrc='';
+async function viewErrors(v){
+  const d = await api(`/api/admin/errors?page=${ePage}&size=50&source=${eSrc}`);
+  const tp = Math.max(1, Math.ceil(d.total/50));
+  v.innerHTML = `
+  <div class="card">
+    <div class="row sp" style="margin-bottom:12px">
+      <h3 style="margin:0">错误汇总</h3>
+      <div class="row">
+        <button class="sm" onclick="runCron()">立即执行定时任务</button>
+        <button class="sm danger" onclick="if(confirm('清空全部错误？'))api('/api/admin/errors?all=1',{method:'DELETE'}).then(r=>{toast('已清空 '+r.removed);render()})">全部清空</button>
+      </div>
+    </div>
+    ${d.top.length?`<div style="margin-bottom:14px">
+      <div class="muted" style="font-size:12px;margin-bottom:6px">TOP 10</div>
+      <div class="tw"><table><thead><tr><th>次数</th><th>code</th><th>message</th></tr></thead><tbody>
+        ${d.top.map(t=>`<tr><td data-label="次数">${t.n}</td><td data-label="code" class="mono">${esc(t.code||'—')}</td>
+          <td data-label="消息" class="muted" style="max-width:520px;overflow:hidden;text-overflow:ellipsis">${esc(t.message)}</td></tr>`).join('')}
+      </tbody></table></div></div>`:''}
+    <div class="tw"><table><thead><tr><th>时间</th><th>来源</th><th>code</th><th>message</th><th>用户</th><th></th></tr></thead><tbody>
+      ${d.items.map(e=>`<tr>
+        <td data-label="时间" class="muted">${fmtT(e.ts)}</td>
+        <td data-label="来源"><span class="tag ${e.source==='client'?'info':'warn'}">${esc(e.source)}</span></td>
+        <td data-label="code" class="mono">${esc(e.code||'—')}</td>
+        <td data-label="消息" class="muted" style="max-width:420px;overflow:hidden;text-overflow:ellipsis" title="${esc(e.detail||'')}">${esc(e.message)}</td>
+        <td data-label="用户" class="mono muted">${esc(String(e.user_id||'—').slice(0,14))}</td>
+        <td data-label=""><button class="sm danger" onclick="api('/api/admin/errors?id=${e.id}',{method:'DELETE'}).then(()=>render())">删</button></td>
+      </tr>`).join('') || '<tr><td colspan="6" class="muted">暂无错误</td></tr>'}
+    </tbody></table></div>
+    <div class="row sp" style="margin-top:12px">
+      <span class="muted">共 ${d.total} 条 · 第 ${ePage+1}/${tp} 页</span>
+      <div class="row">
+        <button class="sm" ${ePage<=0?'disabled':''} onclick="ePage--;render()">上一页</button>
+        <button class="sm" ${ePage>=tp-1?'disabled':''} onclick="ePage++;render()">下一页</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+/* ---------------- 管理员 ---------------- */
+async function viewAdmins(v){
+  const d = await api('/api/admin/admins');
+  v.innerHTML = `
+  <div class="card">
+    <div class="row sp" style="margin-bottom:12px">
+      <h3 style="margin:0">管理员账号</h3>
+      ${isRootRole()?'<button class="primary" onclick="addAdmin()">新增</button>':''}
+    </div>
+    <div class="muted" style="font-size:12px;margin-bottom:10px">
+      当前登录：<span class="mono">${esc(d.me)}</span>（root 令牌可管理所有管理员）
+    </div>
+    <div class="tw"><table><thead><tr><th>用户名</th><th>角色</th><th>状态</th><th>创建</th><th>最后登录</th><th>操作</th></tr></thead><tbody>
+      ${d.items.map(a=>`<tr>
+        <td data-label="用户名" class="mono">${esc(a.username)}</td>
+        <td data-label="角色"><span class="tag ${a.role==='root'?'pro':''}">${esc(a.role)}</span></td>
+        <td data-label="状态">${a.disabled?'<span class="tag warn">停用</span>':'<span class="tag pro">正常</span>'}</td>
+        <td data-label="创建" class="muted">${fmtD(a.created_at)}</td>
+        <td data-label="最后登录" class="muted">${ago(a.last_login)}</td>
+        <td data-label="" class="row">
+          <button class="sm" onclick="setAdminPw('${esc(a.id)}','${esc(a.username)}')">改密码</button>
+          <button class="sm" onclick="toggleAdmin('${esc(a.id)}',${a.disabled?0:1})">${a.disabled?'启用':'停用'}</button>
+          <button class="sm danger" onclick="delAdmin('${esc(a.id)}','${esc(a.username)}')">删</button>
+        </td>
+      </tr>`).join('') || '<tr><td colspan="6" class="muted">还没有子管理员，只有 root 令牌可用</td></tr>'}
+    </tbody></table></div>
+  </div>`;
+}
+async function addAdmin(){
+  const username = prompt('用户名（3-32 位字母数字）'); if(!username) return;
+  const password = prompt('密码（至少 8 位）'); if(!password) return;
+  const role = prompt('角色：admin / viewer','admin') ?? 'admin';
+  try{
+    await api('/api/admin/admins',{method:'POST',body:JSON.stringify({username,password,role})});
+    toast('已创建'); render();
+  }catch(e){ toast(e.message,true); }
+}
+async function setAdminPw(id, name){
+  const password = prompt(`为 ${name} 设置新密码（至少 8 位）`); if(!password) return;
+  try{ await api(`/api/admin/admins/${encodeURIComponent(id)}/password`,{method:'POST',body:JSON.stringify({password})});
+    toast('已修改'); }catch(e){ toast(e.message,true); }
+}
+async function toggleAdmin(id, v){
+  try{ await api(`/api/admin/admins/${encodeURIComponent(id)}/disable`,{method:'POST',body:JSON.stringify({disabled:!!v})});
+    render(); }catch(e){ toast(e.message,true); }
+}
+async function delAdmin(id, name){
+  if(!confirm(`删除管理员 ${name}？`)) return;
+  try{ await api(`/api/admin/admins/${encodeURIComponent(id)}`,{method:'DELETE'}); render(); }
+  catch(e){ toast(e.message,true); }
+}
+async function runCron(){
+  try{ const r = await api('/api/admin/cron/run',{method:'POST',body:'{}'});
+    toast('完成：' + Object.entries(r.tasks).map(([k,n])=>k+'='+n).join(' ')); render(); }
+  catch(e){ toast(e.message,true); }
+}
+
+/* ---------------- 系统 ---------------- */
+async function viewSystem(v){
+  const [s, st, orph] = await Promise.all([
+    api('/api/admin/system'), api('/api/admin/settings'), api('/api/admin/storage/orphans')
+  ]);
+  cache.sys=s;
+  const on = b => b?'<span class="tag pro">启用</span>':'<span class="tag">关闭</span>';
+  const f=s.features, c=s.config;
+  v.innerHTML = `
+  <div class="grid g3" style="margin-bottom:14px">
+    <div class="stat"><div class="k">Telegram 存储</div><div class="v" style="font-size:15px">${on(f.telegram)}</div></div>
+    <div class="stat"><div class="k">同步签名</div><div class="v" style="font-size:15px">${on(f.syncSigning)}</div></div>
+    <div class="stat"><div class="k">反代票据</div><div class="v" style="font-size:15px">${on(f.proxyTicket)}</div></div>
+    <div class="stat"><div class="k">密码 Pepper</div><div class="v" style="font-size:15px">${on(f.pwPepper)}</div></div>
+    <div class="stat"><div class="k">话题隔离</div><div class="v" style="font-size:15px">${
+      s.storage.isForum&&s.storage.canManageTopics?'<span class="tag pro">已启用</span>':'<span class="tag warn">未启用</span>'}</div></div>
+    <div class="stat"><div class="k">数据表</div><div class="v">${s.tables}</div></div>
+  </div>
+
+  <div class="card">
+    <h3>存储</h3>
+    <div class="kv">
+      <div class="k">存储 chat</div><div class="mono">${esc(s.storage.chatId||'—')}</div>
+      <div class="k">状态</div><div class="muted">${esc(s.storage.note)}</div>
+      <div class="k">孤立数据</div><div>${orph.total_items} 条 ${orph.total_items?`<button class="sm danger" onclick="purgeOrphans()">清理</button>`:''}</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>可调参数</h3>
+    <div class="tw"><table><thead><tr><th>项</th><th>当前值</th><th>修改</th></tr></thead><tbody>
+      ${Object.entries(st.schema).map(([k,def])=>{
+        const val = st.effective[k] ?? '';
+        let inp;
+        if(def.type==='bool') inp = `<select data-k="${k}"><option value="1" ${val==='1'?'selected':''}>开</option><option value="0" ${val==='0'?'selected':''}>关</option></select>`;
+        else if(def.type==='int') inp = `<input data-k="${k}" type="number" value="${esc(val)}" min="${def.min||0}" max="${def.max||''}" style="width:160px">`;
+        else inp = `<input data-k="${k}" value="${esc(val)}" style="width:320px">`;
+        return `<tr><td data-label="项">${esc(def.label)}<div class="mono muted">${esc(k)}</div></td>
+          <td data-label="当前值" class="mono">${esc(val)}</td><td data-label="修改">${inp}</td></tr>`;
+      }).join('')}
+    </tbody></table></div>
+    <div class="row" style="margin-top:12px">${canWrite()?'<button class="primary" onclick="saveSettings()">保存设置</button>':''}
+      <span class="muted">保存后立即生效（无需重新部署）</span></div>
+  </div>
+
+  <div class="card">
+    <h3>维护任务</h3>
+    <div class="row">
+      <button onclick="maint('purge_uploads',30)">清理过期上传</button>
+      <button onclick="maint('purge_audit',90)">清理 90 天前审计</button>
+      <button onclick="maint('purge_errors',30)">清理 30 天前错误</button>
+      <button onclick="maint('purge_login_history',90)">清理登录历史</button>
+      <button onclick="maint('purge_rate_limits',1)">清理限流窗口</button>
+      <button onclick="maint('purge_admin_sessions',0)">清理过期管理会话</button>
+      <button onclick="maint('snapshot_daily',0)">记录今日快照</button>
+      <button class="primary" onclick="runCron()">执行全部定时任务</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>数据表行数</h3>
+    <div class="grid g4">
+      ${Object.entries(s.row_counts).map(([t,n])=>
+        `<div class="stat"><div class="k">${esc(t)}</div><div class="v" style="font-size:18px">${n}</div></div>`).join('')}
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>运行环境</h3>
+    <div class="kv">
+      ${Object.entries(st.raw_env).map(([k,val])=>`<div class="k">${esc(k)}</div><div class="mono">${esc(val)}</div>`).join('')}
+      <div class="k">分片大小</div><div class="mono">${fmtB(c.chunk_bytes)}</div>
+      <div class="k">内联阈值</div><div class="mono">${fmtB(c.inline_max)}</div>
+      <div class="k">同步配额</div><div class="mono">${fmtB(c.sync_quota)}</div>
+      <div class="k">PBKDF2</div><div class="mono">${c.pbkdf2_iter} 次</div>
+    </div>
+  </div>`;
+}
+async function saveSettings(){
+  const body = {};
+  document.querySelectorAll('[data-k]').forEach(el => body[el.dataset.k] = el.value);
+  const r = await api('/api/admin/settings',{method:'PUT',body:JSON.stringify(body)});
+  toast('已保存 '+r.applied.length+' 项'); render();
+}
+async function maint(task, days){
+  const r = await api('/api/admin/maintenance',{method:'POST',body:JSON.stringify({task,days})});
+  toast(`完成：影响 ${r.affected} 行`); render();
+}
+async function purgeOrphans(){
+  if(!confirm('清理孤立数据？')) return;
+  const r = await api('/api/admin/storage/orphans',{method:'DELETE'});
+  toast('已清理 '+r.removed+' 条'); render();
+}
+
+/* ---------------- 启动 ---------------- */
+function boot(){
+  $('loginView').classList.add('hide');
+  $('app').classList.remove('hide');
+  $('hostInfo').textContent = location.host;
+  renderNav(); render();
+}
+if(T){ boot(); } else { $('loginView').classList.remove('hide'); }
+</script>
+</body>
+</html>

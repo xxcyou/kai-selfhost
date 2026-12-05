@@ -1,0 +1,8 @@
+# 本地开发用（wrangler dev 自动加载）。复制为 .dev.vars 后填真值，不要提交。
+TG_BOT_TOKEN="000000:TEST-TOKEN-NOT-REAL"
+TG_CHAT_ID="-1000000000000"
+SYNC_PRIV_KEY_B64=""
+PROXY_KEY="dev-proxy-key"
+PW_PEPPER="dev-pepper"
+ADMIN_TOKEN="dev-admin-token"
+PBKDF2_ITER="6000"
