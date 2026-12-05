@@ -1,5 +1,9 @@
 # KAI 自建后端
 
+[![test](https://github.com/xxcyou/kai-selfhost/actions/workflows/test.yml/badge.svg)](https://github.com/xxcyou/kai-selfhost/actions/workflows/test.yml)
+[![secret-scan](https://github.com/xxcyou/kai-selfhost/actions/workflows/secret-scan.yml/badge.svg)](https://github.com/xxcyou/kai-selfhost/actions/workflows/secret-scan.yml)
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
+
 给 [KAI Android](https://github.com/kaiy-cb/kai-android) 客户端用的**零成本自建后端**：
 账号、会员、云同步、云端构建编排、管理后台。
 
@@ -71,6 +75,9 @@ BASE=https://kai-backend.<你的子域>.workers.dev ./scripts/smoke.sh
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | 真实踩过的坑（PBKDF2 CPU 超限、编码、DNS rebinding…） |
 | [docs/CLIENT.md](docs/CLIENT.md) | 客户端需要改的地方（含 GitHub 直连与重复调用拦截） |
 | [templates/kai-job.yml](templates/kai-job.yml) | GitHub Actions 工作流模板 |
+| [client-patch/](client-patch/) | 客户端改动（补丁 + 独立文件 + 说明） |
+| [CHANGELOG.md](CHANGELOG.md) | 更新日志 |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | 贡献指南 |
 
 ---
 

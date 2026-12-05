@@ -1,0 +1,2423 @@
+diff --git a/app/src/main/assets/kai-job.yml b/app/src/main/assets/kai-job.yml
+new file mode 100644
+index 0000000..d96e90e
+--- /dev/null
++++ b/app/src/main/assets/kai-job.yml
+@@ -0,0 +1,109 @@
++# KAI 云端构建 · GitHub Actions 工作流模板
++#
++# 用法：
++#   1. 把这个文件放到**你自己的**仓库：.github/workflows/kai-job.yml
++#   2. 在 APP「我的 → 云端环境」里填：owner / repo / workflow=kai-job.yml / ref=main
++#   3. 绑定 PAT（Fine-grained，权限只要：Actions: Read and write + Metadata: Read）
++#
++# 平台只做两件事：收项目 zip（15 分钟 TTL）+ 给产物发反代票据。
++# 本 workflow 从 input_url 拉代码、构建、上传 artifact；token 全程在 APP 本地。
++
++name: kai-job
++
++on:
++  workflow_dispatch:
++    inputs:
++      job_id:
++        description: 'KAI 任务 ID'
++        required: true
++      capability:
++        description: '能力 id（android_build / native_build ...）'
++        required: true
++        default: 'android_build'
++      input_url:
++        description: '项目 zip 的下载地址（平台中转，15 分钟有效）'
++        required: true
++      output_name:
++        description: '产物文件名（可选）'
++        required: false
++        default: ''
++
++# 同一时间只跑一个，避免并发抢 Gradle 缓存
++concurrency:
++  group: kai-${{ github.event.inputs.job_id }}
++  cancel-in-progress: false
++
++jobs:
++  build:
++    runs-on: ubuntu-latest
++    timeout-minutes: 45
++
++    steps:
++      - name: 环境信息
++        run: |
++          echo "job=${{ github.event.inputs.job_id }}"
++          echo "capability=${{ github.event.inputs.capability }}"
++          df -h / | tail -1
++          free -m | head -2
++          nproc
++
++      - name: 拉取项目
++        run: |
++          set -e
++          curl -sSL --retry 3 --retry-delay 2 \
++            "${{ github.event.inputs.input_url }}" -o /tmp/in.zip
++          ls -lh /tmp/in.zip
++          mkdir -p /tmp/proj && unzip -q /tmp/in.zip -d /tmp/proj
++          echo "--- 项目结构（前 40 项）---"
++          find /tmp/proj -maxdepth 2 | head -40
++
++      - name: 安装 JDK 21
++        if: ${{ github.event.inputs.capability == 'android_build' }}
++        uses: actions/setup-java@v4
++        with:
++          distribution: temurin
++          java-version: '21'
++
++      - name: 安装 Android SDK
++        if: ${{ github.event.inputs.capability == 'android_build' }}
++        uses: android-actions/setup-android@v3
++        with:
++          packages: 'platforms;android-36 build-tools;36.0.0 platform-tools'
++
++      - name: Android 构建
++        if: ${{ github.event.inputs.capability == 'android_build' }}
++        working-directory: /tmp/proj
++        run: |
++          set -e
++          # 项目可能在子目录里
++          ROOT="$(dirname "$(find . -maxdepth 3 -name settings.gradle -o -name settings.gradle.kts | head -1)")"
++          [ -z "$ROOT" ] && ROOT="."
++          cd "$ROOT"
++          echo "构建根目录: $(pwd)"
++          chmod +x ./gradlew 2>/dev/null || true
++          ./gradlew assembleDebug --no-daemon --stacktrace
++
++      - name: 收集 APK
++        if: ${{ github.event.inputs.capability == 'android_build' }}
++        run: |
++          set -e
++          mkdir -p /tmp/out
++          find /tmp/proj -name "*.apk" -type f | head -5
++          APK="$(find /tmp/proj -name '*.apk' -type f | head -1)"
++          [ -z "$APK" ] && { echo "::error::没有产出 APK"; exit 1; }
++          NAME="${{ github.event.inputs.output_name }}"
++          [ -z "$NAME" ] && NAME="$(basename "$APK")"
++          cp "$APK" "/tmp/out/$NAME"
++          ls -lh /tmp/out
++
++      - name: 上传产物
++        uses: actions/upload-artifact@v4
++        with:
++          name: kai-output
++          path: /tmp/out/*
++          retention-days: 3
++          if-no-files-found: error
++
++      - name: 清理
++        if: always()
++        run: rm -rf /tmp/in.zip /tmp/proj
+diff --git a/app/src/main/java/com/mobileagent/agent/AgentLoop.kt b/app/src/main/java/com/mobileagent/agent/AgentLoop.kt
+index 62d71d5..3b79ec3 100644
+--- a/app/src/main/java/com/mobileagent/agent/AgentLoop.kt
++++ b/app/src/main/java/com/mobileagent/agent/AgentLoop.kt
+@@ -1404,12 +1404,20 @@ class AgentLoop @Inject constructor(
+                 // 2026-11-07 DSH 工具流水线 P1.1：并行批交给 ToolExecutor（并发上限 4 + 声明式超时 +
+                 // 恰好一次结算/取消上抛）。事件仍由本 flow 协程按输入顺序 emit——跨协程直接 emit
+                 // 会违反 Flow 并发约束；串行分支（下面）保持原样（路线闸门/审批/引导中断都在里面）。
++                // 重复调用拦截：并行批里命中的直接给错误结果，不真正执行。
++                val blocked = HashMap<String, String>()
++                readOnlyBatch.forEach { c ->
++                    RepeatGuard.check(c.name, c.arguments)?.let { blocked[c.id] = it }
++                }
+                 val outcomes = com.mobileagent.tools.pipeline.ToolExecutor.runBatch(
+                     calls = readOnlyBatch,
+                     concurrency = com.mobileagent.tools.pipeline.ToolExecutor.DEFAULT_CONCURRENCY,
+                     timeoutOf = { name -> toolRegistry.timeoutMsFor(name) },
+                     execute = { call ->
+                         try {
++                            blocked[call.id]?.let { msg ->
++                                return@runBatch com.mobileagent.tools.ToolResult.error(msg)
++                            }
+                             withContext(
+                                 Dispatchers.IO +
+                                     com.mobileagent.tools.RunContextHolder.coroutineContext(
+@@ -1486,10 +1494,20 @@ class AgentLoop @Inject constructor(
+                                 AgentEvent.ToolStarted(step, call.id, call.name, call.arguments),
+                             )
+                             val startedAt = System.nanoTime()
++                            // 重复调用硬拦截（2026-12-05）：同工具同参数 120 秒内第 3 次起直接拒绝。
++                            // 审计日志实测：getenforce 49 次、adb 状态 40 次、同一 APK 下 34 次。
++                            val repeatMsg = RepeatGuard.check(call.name, call.arguments)
+                             // 路线闸门：昂贵动作（装环境/下载/改系统）在用户确认方案前不执行。
+                             // 返回的是给模型的停车指令，不是普通错误——下一步它应调用 confirm_route。
+-                            val gateMsg = RouteGate.blockReason(conversationId, call.name, call.arguments)
+-                            val r: com.mobileagent.tools.ToolResult = if (gateMsg != null) {
++                            val gateMsg = if (repeatMsg == null) {
++                                RouteGate.blockReason(conversationId, call.name, call.arguments)
++                            } else null
++                            val r: com.mobileagent.tools.ToolResult = if (repeatMsg != null) {
++                                toolEvents.trySend(
++                                    AgentEvent.RunNotice("已拦截一次重复调用：${call.name}"),
++                                )
++                                com.mobileagent.tools.ToolResult.error(repeatMsg)
++                            } else if (gateMsg != null) {
+                                 toolEvents.trySend(
+                                     AgentEvent.RunNotice("路线闸门：已拦截一次未确认的昂贵操作，等待你确认方案"),
+                                 )
+diff --git a/app/src/main/java/com/mobileagent/agent/RepeatGuard.kt b/app/src/main/java/com/mobileagent/agent/RepeatGuard.kt
+new file mode 100644
+index 0000000..6374b8e
+--- /dev/null
++++ b/app/src/main/java/com/mobileagent/agent/RepeatGuard.kt
+@@ -0,0 +1,141 @@
++package com.mobileagent.agent
++
++import java.security.MessageDigest
++import java.util.concurrent.ConcurrentHashMap
++
++/**
++ * 重复工具调用检测（2026-12-05）。
++ *
++ * 为什么需要：真实审计日志（716 条命令）显示模型会反复做同一件事——
++ * getenforce 调 49 次、adb 端口状态 40 次、同一个 APK 下载 34 次、
++ * 截图拆成 screencap+rm+base64 各 26 次。提示词已经写了"不要重复"，
++ * 但提示词是软约束，这里做硬拦截。
++ *
++ * 策略（分级，不是一律拒绝）：
++ *  - 第 1 次：放行
++ *  - 第 2 次（同指纹，窗口内）：放行，但**在结果前插一条提醒**，让模型知道刚查过
++ *  - 第 3 次及以上：**不再执行**，直接返回"已拦截"提示，逼它换方法
++ *
++ * 指纹 = 工具名 + 规范化后的参数。窗口默认 120 秒（一次任务内的合理复用期）。
++ *
++ * 例外（永不拦截）：
++ *  - 有副作用的工具（写文件、发消息、点击、安装…）——重复调用可能是用户真的要执行两次
++ *  - 显式声明可并发的工具里，参数含时间/序号变化的（由指纹自然区分）
++ *  - 参数里带 `force`/`repeat`/`again` 的调用（模型主动声明"我知道在重复"）
++ */
++object RepeatGuard {
++
++    /** 同指纹允许执行的最大次数（第 3 次起拦截）。 */
++    private const val MAX_EXECUTIONS = 2
++
++    /** 窗口：超过这个时间，计数清零（认为是新一轮任务）。 */
++    private const val WINDOW_MS = 120_000L
++
++    /** 硬上限：条目超过这个数就按最旧淘汰（防长会话内存增长）。 */
++    private const val MAX_ENTRIES = 400
++
++    private data class Entry(var count: Int, var firstAt: Long, var lastAt: Long)
++
++    private val cache = ConcurrentHashMap<String, Entry>()
++
++    /**
++     * 有副作用 / 不该去重的工具名前缀或全名。
++     * 这些即使参数完全相同也放行（用户可能真的要执行两次：再点一下、再发一条）。
++     */
++    private val NEVER_DEDUPE = setOf(
++        // 输入与交互
++        "tap", "swipe", "input", "input_event", "keyevent", "text_input",
++        "click", "press", "open_app", "start_app", "app_control",
++        // 写入与删除
++        "write_file", "storage_write", "storage_delete", "storage_move", "storage_copy",
++        "storage_mkdir", "storage_touch", "file_ops", "edit", "write", "delete",
++        // 通讯
++        "sms_send", "call_phone", "call_end", "open_dialer", "clipboard_set",
++        "notifications_act", "overlay_show", "vibrate",
++        // 系统变更
++        "set_prop", "settings_edit", "adb_service", "install_apk",
++        // 会话控制
++        "ask_user", "confirm_route", "spawn_agent", "spawn_agents", "todo_write",
++    )
++
++    /** 参数里出现这些键，说明模型主动要求重复，放行。 */
++    private val FORCE_KEYS = listOf("\"force\"", "\"repeat\"", "\"again\"", "\"retry\"")
++
++    private fun fingerprint(tool: String, argsJson: String): String {
++        // 规范化：去空白、去 JSON 键顺序差异（简单按字符排序键不现实，退化为紧凑化）
++        val norm = argsJson
++            .replace(Regex("\\s+"), " ")
++            .replace(Regex("\\s*([{}\\[\\],:])\\s*"), "$1")
++            .trim()
++        val md = MessageDigest.getInstance("SHA-256")
++        md.update(tool.toByteArray())
++        md.update(0)
++        md.update(norm.toByteArray())
++        return md.digest().joinToString("") { "%02x".format(it) }.take(32)
++    }
++
++    private fun isNeverDeduped(tool: String): Boolean =
++        NEVER_DEDUPE.contains(tool) || NEVER_DEDUPE.any { tool.startsWith("$it.") }
++
++    /**
++     * 判定一次调用。
++     *
++     * @return null = 放行；非 null = 需要注入给模型的提示（此时调用方应**不执行**）
++     */
++    fun check(tool: String, argsJson: String, now: Long = System.currentTimeMillis()): String? {
++        if (isNeverDeduped(tool)) return null
++        if (FORCE_KEYS.any { argsJson.contains(it, ignoreCase = true) }) return null
++
++        val fp = fingerprint(tool, argsJson)
++        // 清理：先按时间清过期；仍超硬上限则淘汰最旧的
++        if (cache.size > MAX_ENTRIES) {
++            cache.entries.removeIf { now - it.value.lastAt > WINDOW_MS }
++            if (cache.size > MAX_ENTRIES) {
++                val drop = cache.size - MAX_ENTRIES
++                cache.entries.sortedBy { it.value.lastAt }.take(drop)
++                    .forEach { cache.remove(it.key) }
++            }
++        }
++
++        val e = cache[fp]
++        if (e == null || now - e.lastAt > WINDOW_MS) {
++            cache[fp] = Entry(1, now, now)
++            return null
++        }
++
++        e.count++
++        e.lastAt = now
++        if (e.count <= MAX_EXECUTIONS) {
++            // 第 2 次：允许，但要提示（在结果后由调用方追加）
++            return null
++        }
++
++        // 第 3 次起：拦截
++        val sec = ((now - e.firstAt) / 1000).coerceAtLeast(0)
++        return buildString {
++            append("⚠️ 重复调用已拦截：`").append(tool).append("` 在 ").append(sec).append(" 秒内已用完全相同的参数执行过 ")
++            append(MAX_EXECUTIONS).append(" 次。\n")
++            append("上一次的结果就在上下文里，直接用它。\n")
++            append("如果结果不对，说明这个方法无效 —— 换工具、换参数或换思路，不要原样重试。\n")
++            append("确实需要再执行一次时，在参数里加 \"force\": true。")
++        }
++    }
++
++    /** 第 2 次调用后，给模型一条"你刚查过"的轻提醒（由调用方拼到结果末尾）。 */
++    fun duplicateHint(tool: String, argsJson: String, now: Long = System.currentTimeMillis()): String? {
++        if (isNeverDeduped(tool)) return null
++        val fp = fingerprint(tool, argsJson)
++        val e = cache[fp] ?: return null
++        if (now - e.lastAt > WINDOW_MS) return null
++        if (e.count < 2) return null
++        return "\n\n[提示] 这条命令在本轮已经执行过一次，结果相同。后续复用这次的结果即可，不要重复调用。"
++    }
++
++    /** 新一轮任务开始时清空（会话切换 / 用户发新消息）。 */
++    fun reset() {
++        cache.clear()
++    }
++
++    /** 仅测试用：当前缓存大小。 */
++    fun size(): Int = cache.size
++}
+diff --git a/app/src/main/java/com/mobileagent/data/remote/KaiAccountClient.kt b/app/src/main/java/com/mobileagent/data/remote/KaiAccountClient.kt
+index 862f2d7..e9aff86 100644
+--- a/app/src/main/java/com/mobileagent/data/remote/KaiAccountClient.kt
++++ b/app/src/main/java/com/mobileagent/data/remote/KaiAccountClient.kt
+@@ -1449,7 +1449,26 @@ class KaiAccountClient @Inject constructor(
+     // ---------- 用户数据云同步（三期）：pull / push / delete / 对话 ----------
+ 
+     /** 同步条目（pull 返回；contentJson 是服务端原样带回的 JSON 文本）。 */
+-    data class SyncItem(val key: String, val rev: Int, val deleted: Boolean, val contentJson: String)
++    /**
++     * 外置对象引用：正文不在响应里，按 url_template 分片下载后拼接。
++     * 服务端在 total_size > INLINE_MAX_BYTES 时下发。
++     */
++    data class ExternalRef(
++        val chunks: Int,
++        val totalSize: Long,
++        val sha256: String,
++        /** 形如 `/dl/sync?m=<uid|kind|key>&i={i}`，把 {i} 换成分片序号 */
++        val urlTemplate: String,
++    )
++
++    data class SyncItem(
++        val key: String,
++        val rev: Int,
++        val deleted: Boolean,
++        val contentJson: String,
++        /** 非 null 时表示正文外置，需调用 [fetchExternal] 拉取 */
++        val external: ExternalRef? = null,
++    )
+ 
+     data class SyncPullPage(
+         val serverTime: String,
+@@ -1482,6 +1501,87 @@ class KaiAccountClient @Inject constructor(
+      *              只会在**第一页**带上：后续页用 cursor keyset 续页，再叠加 since 会改变语义。
+      *              服务端会把 ISO 时间归一成 PB autodate 形态再比较；格式不认识会 400。
+      */
++    /**
++     * 拉取外置对象：按 url_template 逐片下载 → 拼接 → 校验 sha256。
++     *
++     * 分片 URL 由服务端签名响应下发（含 user_id），不需要再带 token；
++     * 服务端对分片设置了 immutable 长缓存，重复拉取走边缘缓存。
++     */
++    suspend fun fetchExternal(ref: ExternalRef): Result<String> = withContext(Dispatchers.IO) {
++        try {
++            if (ref.chunks <= 0 || ref.urlTemplate.isBlank()) {
++                throw IOException("外置对象描述不完整")
++            }
++            val out = java.io.ByteArrayOutputStream(ref.totalSize.coerceAtLeast(1024L).toInt())
++            for (i in 0 until ref.chunks) {
++                val path = ref.urlTemplate.replace("{i}", i.toString())
++                val url = if (path.startsWith("http")) path else activeBase + path
++                val req = Request.Builder()
++                    .url(url)
++                    .header("Accept", "application/octet-stream")
++                    .get()
++                    .build()
++                syncHttp.newCall(req).execute().use { resp ->
++                    if (!resp.isSuccessful) {
++                        throw IOException("同步分片 $i 下载失败 HTTP ${resp.code}")
++                    }
++                    val body = resp.body ?: throw IOException("同步分片 $i 为空")
++                    body.byteStream().use { it.copyTo(out) }
++                }
++            }
++            val bytes = out.toByteArray()
++            if (ref.sha256.isNotBlank()) {
++                val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
++                val hex = digest.joinToString("") { "%02x".format(it) }
++                if (!hex.equals(ref.sha256, ignoreCase = true)) {
++                    throw IOException("同步数据校验失败（sha256 不一致），已丢弃该条")
++                }
++            }
++            Result.success(String(bytes, Charsets.UTF_8))
++        } catch (t: Throwable) {
++            Result.failure(IOException(friendly(t), t))
++        }
++    }
++
++    /**
++     * 大对象上传（正文外置）。
++     *
++     * 服务端把 data_b64 解出后按 CHUNK_BYTES 分片存 Telegram，
++     * D1 只记 manifest。返回新 rev。
++     */
++    suspend fun syncBlob(
++        token: String,
++        kind: String,
++        key: String,
++        rev: Int,
++        contentJson: String,
++    ): Result<Int> = withContext(Dispatchers.IO) {
++        try {
++            val bytes = contentJson.toByteArray(Charsets.UTF_8)
++            val sha = java.security.MessageDigest.getInstance("SHA-256")
++                .digest(bytes).joinToString("") { "%02x".format(it) }
++            val body = buildJsonObject {
++                put("kind", kind)
++                put("key", key)
++                put("rev", rev)
++                put("total_size", bytes.size)
++                put("sha256", sha)
++                put("data_b64", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
++            }.toString()
++            val (status, text, sig, sig2) = postAuthedSync("/api/kai/sync/blob", body, token)
++            if (status == 401) throw Unauthorized()
++            if (status in 200..299 && !com.mobileagent.security.SyncSignature.isOfficial(text, sig, sig2)) {
++                throw NonOfficialCloudException()
++            }
++            if (status !in 200..299) throw ApiMessageException(parseErrorMessage(status, text))
++            val root = json.parseToJsonElement(text) as? JsonObject
++                ?: throw ApiMessageException("服务器返回格式异常")
++            Result.success((root["rev"] as? JsonPrimitive)?.content?.toIntOrNull() ?: rev + 1)
++        } catch (t: Throwable) {
++            Result.failure(if (t is Unauthorized) t else IOException(friendly(t), t))
++        }
++    }
++
+     suspend fun syncPull(token: String, kind: String, since: String? = null): Result<SyncPullPage> = withContext(Dispatchers.IO) {
+         try {
+             val items = ArrayList<SyncItem>()
+@@ -1508,12 +1608,30 @@ class KaiAccountClient @Inject constructor(
+                 protocolVersion = (root["protocol_version"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 1
+                 (root["items"] as? JsonArray)?.forEach { el ->
+                     val o = el as? JsonObject ?: return@forEach
++                    val key = (o["key"] as? JsonPrimitive)?.content.orEmpty()
++                    val rev = ((o["rev"] as? JsonPrimitive)?.content?.toDoubleOrNull() ?: 0.0).toInt()
++                    val deleted = (o["deleted"] as? JsonPrimitive)?.content == "true"
++                    val extObj = o["external"] as? JsonObject
++                    val external = extObj?.let {
++                        ExternalRef(
++                            chunks = (it["chunks"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
++                            totalSize = (it["total_size"] as? JsonPrimitive)?.content?.toLongOrNull() ?: 0L,
++                            sha256 = (it["sha256"] as? JsonPrimitive)?.content.orEmpty(),
++                            urlTemplate = (it["url_template"] as? JsonPrimitive)?.content.orEmpty(),
++                        )
++                    }
++                    // 外置正文：当场分片下载并校验（失败不阻塞其他条目，记空内容由上层决定重试）
++                    var contentJson = if (external == null) decodeSyncContent(o["content"]) else ""
++                    if (external != null && !deleted) {
++                        contentJson = fetchExternal(external).getOrElse { throw it }
++                    }
+                     items.add(
+                         SyncItem(
+-                            key = (o["key"] as? JsonPrimitive)?.content.orEmpty(),
+-                            rev = ((o["rev"] as? JsonPrimitive)?.content?.toDoubleOrNull() ?: 0.0).toInt(),
+-                            deleted = (o["deleted"] as? JsonPrimitive)?.content == "true",
+-                            contentJson = decodeSyncContent(o["content"]),
++                            key = key,
++                            rev = rev,
++                            deleted = deleted,
++                            contentJson = contentJson,
++                            external = external,
+                         ),
+                     )
+                 }
+diff --git a/app/src/main/java/com/mobileagent/data/repo/CloudSync.kt b/app/src/main/java/com/mobileagent/data/repo/CloudSync.kt
+index a752499..7b1d95b 100644
+--- a/app/src/main/java/com/mobileagent/data/repo/CloudSync.kt
++++ b/app/src/main/java/com/mobileagent/data/repo/CloudSync.kt
+@@ -687,6 +687,23 @@ class CloudSyncRepository @Inject constructor(
+         }
+ 
+         // ---- 4) 推送（分批 ≤200）----
++        // 大对象（> 60KB）先走 /sync/blob：正文外置到对象存储，D1 只记 manifest。
++        // 服务端阈值 64KB，这里留余量避免边界抖动。blob 是覆盖语义（rev 自增），
++        // 不参与乐观并发冲突处理——大对象都是会话分块，按 key 追加、不存在双写。
++        val inlineLimit = 60 * 1024
++        val (bigItems, smallItems) = pending.partition {
++            it.contentJson.toByteArray(Charsets.UTF_8).size > inlineLimit
++        }
++        for (b in bigItems) {
++            val r = account.syncBlob(token, kind, b.key, b.rev, b.contentJson)
++            if (r.isFailure) throw r.exceptionOrNull() ?: RuntimeException("blob upload failed")
++            val rev = r.getOrThrow()
++            tracked[b.key] = CloudSyncRules.Tracked(rev, CloudSyncRules.canonicalHash(kind, b.contentJson))
++            up++
++        }
++        pending.clear()
++        pending.addAll(smallItems)
++
+         var idx = 0
+         while (idx < pending.size) {
+             val batch = pending.subList(idx, minOf(idx + 200, pending.size))
+diff --git a/app/src/main/java/com/mobileagent/tools/ToolRegistry.kt b/app/src/main/java/com/mobileagent/tools/ToolRegistry.kt
+index 352d919..c9ca2d8 100644
+--- a/app/src/main/java/com/mobileagent/tools/ToolRegistry.kt
++++ b/app/src/main/java/com/mobileagent/tools/ToolRegistry.kt
+@@ -184,8 +184,13 @@ class ToolRegistry @Inject constructor(
+     private val scheduleTool: AgentTool = ScheduleTool(scheduleManager, automationStore)
+ 
+     /** 云端任务实现（内部共用上传/排队/下载；不再直接对模型暴露 cloud_build）。 */
++    private val cloudGhBinding: com.mobileagent.tools.cloud.github.GitHubBinding =
++        com.mobileagent.tools.cloud.github.GitHubBinding(appContext, com.mobileagent.security.KeystoreStore())
++    private val cloudGhRunner: com.mobileagent.tools.cloud.github.GitHubBuildRunner =
++        com.mobileagent.tools.cloud.github.GitHubBuildRunner(appContext, cloudGhBinding)
++
+     private val cloudBuildTool: com.mobileagent.tools.cloud.CloudBuildTool =
+-        com.mobileagent.tools.cloud.CloudBuildTool(appContext, account, questionGate, okHttp)
++        com.mobileagent.tools.cloud.CloudBuildTool(appContext, account, questionGate, cloudGhRunner, okHttp)
+ 
+     /** 通用云端任务入口：能力由 cloud_env 能力清单驱动。 */
+     private val cloudRunTool: AgentTool =
+@@ -193,7 +198,9 @@ class ToolRegistry @Inject constructor(
+ 
+     /** 云端环境查询：告诉模型云端有哪些能力、限制与当前账号可用性（只读，不产生费用）。 */
+     private val cloudEnvTool: AgentTool =
+-        com.mobileagent.tools.cloud.CloudEnvTool(appContext, account, okHttp)
++        com.mobileagent.tools.cloud.CloudEnvTool(
++            appContext, account, cloudGhBinding, cloudGhRunner, okHttp,
++        )
+ 
+     /**
+      * 云端逆向工作台（会话式）：一次分析、反复查询。
+diff --git a/app/src/main/java/com/mobileagent/tools/cloud/CloudBuildTool.kt b/app/src/main/java/com/mobileagent/tools/cloud/CloudBuildTool.kt
+index 54f98ba..d6edee7 100644
+--- a/app/src/main/java/com/mobileagent/tools/cloud/CloudBuildTool.kt
++++ b/app/src/main/java/com/mobileagent/tools/cloud/CloudBuildTool.kt
+@@ -74,6 +74,8 @@ class CloudBuildTool @Inject constructor(
+     private val account: KaiAccountRepository,
+     /** 云端任务长时间无进展时，用提问卡片让用户选「继续等待 / 取消任务」。 */
+     private val questions: QuestionGate,
++    /** GitHub 直连执行器：绑定了用户自己的 PAT 时优先走它（平台不接触 token）。 */
++    private val githubRunner: com.mobileagent.tools.cloud.github.GitHubBuildRunner,
+     http: OkHttpClient,
+ ) : StreamedAgentTool {
+ 
+@@ -88,9 +90,12 @@ class CloudBuildTool @Inject constructor(
+     override val name: String = "cloud_build"
+ 
+     override val description: String =
+-        "把手机上的 Android 项目上传到云端环境构建，返回可安装的 APK。只在用户明确要求云端构建、" +
+-            "或本机确实缺少所需的编译环境/工具时使用。path 是项目目录（含 settings.gradle 或 settings.gradle.kts）。" +
+-            "会上传项目源码到云端，编译完成后云端立即删除源码。会员功能。"
++        "把手机上的 Android 项目拿到云端构建，返回可安装的 APK。两条通道自动选择：\n" +
++            "① 用户已绑定自己的 GitHub → 用**他自己的 GitHub Actions**（不占平台算力）；\n" +
++            "② 未绑定 → 走官方通道（平台算力，受会员额度限制）。\n" +
++            "path 是项目目录（含 settings.gradle 或 settings.gradle.kts）。\n" +
++            "项目会上传到中转（15 分钟内自动删除），构建完产物自动回传。会员功能。\n" +
++            "失败时先看返回的 run 链接/日志，同一个问题两次修不好就停下问用户，不要反复重试。"
+ 
+     override val parameters: JsonObject = schemaObject(
+         properties = mapOf(
+@@ -120,6 +125,22 @@ class CloudBuildTool @Inject constructor(
+ 
+         val token = account.authTokenOrNull()
+             ?: return@withContext ToolResult.error("请先登录 KAI 账号后再使用云端环境")
++
++        // 云端环境只有一条通道：用户自己的 GitHub Actions
++        val gh = githubRunner.state()
++        if (!gh.bound) {
++            return@withContext ToolResult.error(
++                "云端环境需要先绑定 GitHub：我的 → 云端环境 → 构建通道 → 填 GitHub Token。\n" +
++                    "绑定后构建走你自己的 Actions 额度（免费仓库不限时长），APP 会自动建临时仓库、构建完自动删除。",
++            )
++        }
++        return@withContext runViaGitHub(
++            projectDir = projectDir,
++            install = install,
++            token = token,
++            onOutput = onOutput,
++        )
++
+         var jobId: String? = null
+         var tempZip: File? = null
+         try {
+@@ -194,8 +215,26 @@ class CloudBuildTool @Inject constructor(
+         }
+         val projectDir = resolveNativeDir(rawPath)
+             ?: return@withContext ToolResult.error("找不到源码目录：$rawPath")
++        // 原生产物（.so / 可执行）不安装，install 恒 false
++        val install = false
+         val token = account.authTokenOrNull()
+             ?: return@withContext ToolResult.error("请先登录 KAI 账号后再使用云端环境")
++
++        // 云端环境只有一条通道：用户自己的 GitHub Actions
++        val gh = githubRunner.state()
++        if (!gh.bound) {
++            return@withContext ToolResult.error(
++                "云端环境需要先绑定 GitHub：我的 → 云端环境 → 构建通道 → 填 GitHub Token。\n" +
++                    "绑定后构建走你自己的 Actions 额度（免费仓库不限时长），APP 会自动建临时仓库、构建完自动删除。",
++            )
++        }
++        return@withContext runViaGitHub(
++            projectDir = projectDir,
++            install = install,
++            token = token,
++            onOutput = onOutput,
++        )
++
+         var jobId: String? = null
+         var tempZip: File? = null
+         try {
+@@ -275,6 +314,23 @@ class CloudBuildTool @Inject constructor(
+             ?: return@withContext ToolResult.error("找不到目录：$rawPath")
+         val token = account.authTokenOrNull()
+             ?: return@withContext ToolResult.error("请先登录 KAI 账号后再使用云端环境")
++
++        // 云端环境只有一条通道：用户自己的 GitHub Actions
++        val gh = githubRunner.state()
++        if (!gh.bound) {
++            return@withContext ToolResult.error(
++                "云端环境需要先绑定 GitHub：我的 → 云端环境 → 构建通道 → 填 GitHub Token。\n" +
++                    "绑定后构建走你自己的 Actions 额度（免费仓库不限时长），APP 会自动建临时仓库、构建完自动删除。",
++            )
++        }
++        return@withContext runViaGitHub(
++            projectDir = projectDir,
++            install = install,
++            token = token,
++            onOutput = onOutput,
++            capability = capability,
++        )
++
+         var jobId: String? = null
+         var tempZip: File? = null
+         try {
+@@ -377,6 +433,73 @@ class CloudBuildTool @Inject constructor(
+         }
+     }
+ 
++    /**
++     * 走用户自己的 GitHub Actions。
++     *
++     * 平台只被问两件事：① 收项目 zip（15 分钟 TTL）② 给产物发反代票据。
++     * dispatch / 轮询 / 拿 302 全部由 APP 直连 api.github.com，token 不出设备。
++     */
++    private suspend fun runViaGitHub(
++        projectDir: File,
++        install: Boolean,
++        token: String,
++        onOutput: suspend (String) -> Unit,
++        capability: String = "android_build",
++    ): ToolResult {
++        onOutput("检测到已绑定 GitHub，走你自己的 Actions 额度…\n")
++        val packed = packProject(projectDir, 800L * 1024 * 1024)
++            ?: return ToolResult.error("项目为空或超过 800MB")
++        val tempZip = packed.file
++        try {
++            onOutput("压缩完成：${fmtSize(tempZip.length())}\n")
++            val r = githubRunner.run(
++                token = token,
++                projectZip = tempZip,
++                capability = capability,
++                onOutput = onOutput,
++            )
++            if (!r.ok) return ToolResult.error(r.message + (r.runUrl?.let { "\n$it" } ?: ""))
++
++            val artifact = r.artifactFile
++                ?: return ToolResult.error("没有拿到产物文件")
++
++            // 产物是 zip（内含 apk）→ 解出 apk
++            val apk = extractApkFromZip(artifact)
++            val target = apk ?: artifact
++            val saved = saveArtifact("gh-${System.currentTimeMillis()}", target.name, target.readBytes())
++            onOutput("[cloud-progress] stage=done\n")
++
++            return ToolResult.ok(
++                buildString {
++                    append("云端构建完成（走你的 GitHub Actions）。\n")
++                    append("产物：${saved.absolutePath}\n")
++                    append("大小：${fmtSize(saved.length())}\n")
++                    append("耗时：${r.durationSec} 秒\n")
++                    if (r.runUrl != null) append("运行记录：${r.runUrl}\n")
++                    if (install && saved.name.endsWith(".apk")) {
++                        append(launchInstaller(saved))
++                    } else if (install) {
++                        append("产物不是 APK，未拉起安装器。")
++                    }
++                },
++            )
++        } finally {
++            runCatching { tempZip.delete() }
++        }
++    }
++
++    /** 从 artifact zip 里解出第一个 .apk（找不到返回 null）。 */
++    private fun extractApkFromZip(zip: File): File? = runCatching {
++        java.util.zip.ZipFile(zip).use { zf ->
++            val entry = zf.entries().asSequence()
++                .firstOrNull { it.name.endsWith(".apk", ignoreCase = true) && !it.isDirectory }
++                ?: return null
++            val out = File(zip.parentFile, entry.name.substringAfterLast('/'))
++            zf.getInputStream(entry).use { input -> out.outputStream().use { input.copyTo(it) } }
++            out
++        }
++    }.getOrNull()
++
+     private suspend fun ackCloudJob(token: String, jobId: String) {
+         withContext(NonCancellable) {
+             runCatching { call("POST", "/api/kai/cloud/jobs/$jobId/ack", token) }
+diff --git a/app/src/main/java/com/mobileagent/tools/cloud/CloudEnvTool.kt b/app/src/main/java/com/mobileagent/tools/cloud/CloudEnvTool.kt
+index b464c18..7339953 100644
+--- a/app/src/main/java/com/mobileagent/tools/cloud/CloudEnvTool.kt
++++ b/app/src/main/java/com/mobileagent/tools/cloud/CloudEnvTool.kt
+@@ -38,6 +38,9 @@ import okhttp3.Request
+ class CloudEnvTool @Inject constructor(
+     @ApplicationContext private val context: Context,
+     private val account: KaiAccountRepository,
++    /** 本地读 GitHub 绑定状态（平台不参与）。 */
++    private val githubBinding: com.mobileagent.tools.cloud.github.GitHubBinding,
++    private val githubRunner: com.mobileagent.tools.cloud.github.GitHubBuildRunner,
+     http: OkHttpClient,
+ ) : AgentTool {
+ 
+@@ -95,7 +98,35 @@ class CloudEnvTool @Inject constructor(
+         }
+     }
+ 
+-    private fun render(obj: JsonObject): String = renderCloudEnv(obj)
++    /**
++     * 渲染前把**本地**的构建通道状态拼进去（平台不知道用户绑没绑 GitHub，
++     * 这是设计约束：平台不接触 token）。
++     */
++    private suspend fun render(obj: JsonObject): String {
++        val base = renderCloudEnv(obj)
++        val channel = runCatching { channelLine() }.getOrDefault("")
++        return if (channel.isBlank()) base else base + "\n" + channel
++    }
++
++    /** 构建通道：用户自己的 GitHub Actions 还是官方通道。 */
++    private suspend fun channelLine(): String {
++        val st = githubBinding.state()
++        if (!st.bound) {
++            return "【构建通道】未绑定 GitHub —— 走官方通道（平台算力，受会员额度限制）。\n" +
++                "如果用户想用自己的 GitHub 额度，引导他去：我的 → 云端环境 → 构建通道 → 填 GitHub Token。"
++        }
++        val dash = runCatching { githubRunner.dashboard() }.getOrNull()
++        val runs = dash?.usage?.runs ?: 0
++        val mins = dash?.usage?.minutes ?: 0
++        return buildString {
++            append("【构建通道】用户自己的 GitHub Actions")
++            append("（").append(st.owner).append("/").append(st.repo).append("）\n")
++            append("本月已跑 ").append(runs).append(" 次 / ").append(mins).append(" 分钟（估算）\n")
++            append("注意：这个仓库是 APP 自动创建的临时仓库，构建完成会自动删除；")
++            append("不要建议用户去仓库里改东西。\n")
++            append("产物是 artifact zip（内含 APK），APP 会自动解包并可选安装。")
++        }
++    }
+ }
+ 
+ /** 云端能力卡片（服务端下发；旧服务端缺新字段时用长说明兜底，保证向后兼容）。 */
+diff --git a/app/src/main/java/com/mobileagent/tools/cloud/github/GitHubBinding.kt b/app/src/main/java/com/mobileagent/tools/cloud/github/GitHubBinding.kt
+new file mode 100644
+index 0000000..61acfcc
+--- /dev/null
++++ b/app/src/main/java/com/mobileagent/tools/cloud/github/GitHubBinding.kt
+@@ -0,0 +1,111 @@
++package com.mobileagent.tools.cloud.github
++
++import android.content.Context
++import androidx.datastore.preferences.core.edit
++import androidx.datastore.preferences.core.stringPreferencesKey
++import androidx.datastore.preferences.preferencesDataStore
++import com.mobileagent.security.KeystoreStore
++import dagger.hilt.android.qualifiers.ApplicationContext
++import kotlinx.coroutines.flow.first
++import kotlinx.coroutines.flow.map
++import javax.inject.Inject
++import javax.inject.Singleton
++
++/**
++ * GitHub 凭据的**本地**存储（平台不参与）。
++ *
++ * 设计约束（与后端 docs/DESIGN.md C1/C2 对齐）：
++ *  - PAT 只存在本机 AndroidKeyStore（AES-256-GCM，不可导出），**从不上传**；
++ *  - 后端没有任何接收 token 的接口，代码里也不存在该字段；
++ *  - 解绑即删除密文。
++ *
++ * 存储位置：DataStore（明文仓库名等非敏感信息）+ Keystore（PAT 密文）。
++ */
++/** DataStore 扩展必须定义在顶层。 */
++private val Context.kaiGitHubStore by preferencesDataStore(name = "kai_github")
++
++@Singleton
++class GitHubBinding @Inject constructor(
++    @ApplicationContext private val context: Context,
++    private val keystore: KeystoreStore,
++) {
++
++    private companion object {
++        val K_OWNER = stringPreferencesKey("owner")
++        val K_REPO = stringPreferencesKey("repo")
++        val K_WORKFLOW = stringPreferencesKey("workflow")
++        val K_REF = stringPreferencesKey("ref")
++        val K_PAT_CT = stringPreferencesKey("pat_ct")
++        val K_LOGIN = stringPreferencesKey("login")
++        val K_REPO_ID = stringPreferencesKey("repo_id")
++        const val AAD = "kai.github.pat.v1"
++    }
++
++    data class State(
++        val bound: Boolean,
++        val owner: String = "",
++        val repo: String = "",
++        val workflow: String = "kai-job.yml",
++        val ref: String = "main",
++        val login: String = "",
++    )
++
++    suspend fun state(): State {
++        val p = context.kaiGitHubStore.data.first()
++        val owner = p[K_OWNER].orEmpty()
++        val repo = p[K_REPO].orEmpty()
++        return State(
++            bound = owner.isNotBlank() && repo.isNotBlank() && p[K_PAT_CT].orEmpty().isNotBlank(),
++            owner = owner,
++            repo = repo,
++            workflow = p[K_WORKFLOW] ?: "kai-job.yml",
++            ref = p[K_REF] ?: "main",
++            login = p[K_LOGIN].orEmpty(),
++        )
++    }
++
++    /** 读 PAT 明文（仅内存，用完即弃）。未绑定/解密失败返回 null。 */
++    suspend fun token(): String? {
++        val ct = context.kaiGitHubStore.data.first()[K_PAT_CT].orEmpty()
++        if (ct.isBlank()) return null
++        return keystore.decrypt(ct, AAD)
++    }
++
++    /** 绑定：写 owner/repo/workflow + 加密存 PAT。 */
++    suspend fun bind(
++        owner: String,
++        repo: String,
++        pat: String,
++        workflow: String = "kai-job.yml",
++        ref: String = "main",
++        login: String = "",
++    ) {
++        val ct = keystore.encrypt(pat.trim(), AAD)
++        context.kaiGitHubStore.edit {
++            it[K_OWNER] = owner.trim()
++            it[K_REPO] = repo.trim()
++            it[K_WORKFLOW] = workflow.trim().ifBlank { "kai-job.yml" }
++            it[K_REF] = ref.trim().ifBlank { "main" }
++            it[K_PAT_CT] = ct
++            it[K_LOGIN] = login.trim()
++        }
++    }
++
++    /** 记住仓库 id（删除时做第三重校验，防同名冒名）。 */
++    suspend fun rememberRepoId(id: Long) {
++        context.kaiGitHubStore.edit { it[K_REPO_ID] = id.toString() }
++    }
++
++    suspend fun repoId(): Long {
++        val v = context.kaiGitHubStore.data.first()[K_REPO_ID].orEmpty()
++        return v.toLongOrNull() ?: 0L
++    }
++
++    /** 解绑：删除密文与配置。 */
++    suspend fun unbind() {
++        context.kaiGitHubStore.edit {
++            it.remove(K_OWNER); it.remove(K_REPO); it.remove(K_WORKFLOW)
++            it.remove(K_REF); it.remove(K_PAT_CT); it.remove(K_LOGIN); it.remove(K_REPO_ID)
++        }
++    }
++}
+diff --git a/app/src/main/java/com/mobileagent/tools/cloud/github/GitHubBuildRunner.kt b/app/src/main/java/com/mobileagent/tools/cloud/github/GitHubBuildRunner.kt
+new file mode 100644
+index 0000000..04694cf
+--- /dev/null
++++ b/app/src/main/java/com/mobileagent/tools/cloud/github/GitHubBuildRunner.kt
+@@ -0,0 +1,436 @@
++package com.mobileagent.tools.cloud.github
++
++import android.content.Context
++import com.mobileagent.data.remote.KaiServerConfig
++import dagger.hilt.android.qualifiers.ApplicationContext
++import java.io.File
++import java.io.IOException
++import java.util.concurrent.TimeUnit
++import javax.inject.Inject
++import javax.inject.Singleton
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.withContext
++import kotlinx.serialization.json.Json
++import kotlinx.serialization.json.JsonObject
++import kotlinx.serialization.json.JsonPrimitive
++import kotlinx.serialization.json.contentOrNull
++import kotlinx.serialization.json.longOrNull
++import okhttp3.MediaType.Companion.toMediaType
++import okhttp3.OkHttpClient
++import okhttp3.Request
++import okhttp3.RequestBody.Companion.asRequestBody
++import okhttp3.RequestBody.Companion.toRequestBody
++
++/**
++ * 云端构建执行器：**APP 直连 GitHub，平台只做文件中转与产物反代**。
++ *
++ * 链路：
++ *  ① 项目 zip → POST /api/kai/cloud/upload（平台，15 分钟 TTL）
++ *  ② workflow_dispatch → api.github.com（用户自己的 PAT，直连）
++ *  ③ 轮询 run → api.github.com（直连）
++ *  ④ 取 artifact 302 → 交给 /api/kai/cloud/ticket 换平台域名
++ *  ⑤ 分片下载（8MB/Range）→ 校验 sha256
++ *
++ * 平台侧全程不知道 token、不知道 run_id，只看到"有人上传了 zip""有人要代理一个 GitHub 对象地址"。
++ */
++@Singleton
++class GitHubBuildRunner @Inject constructor(
++    @ApplicationContext private val context: Context,
++    private val binding: GitHubBinding,
++) {
++    private val provisioner by lazy { RepoProvisioner(binding, context) }
++    private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
++
++    private val platformHttp = OkHttpClient.Builder()
++        .connectTimeout(20, TimeUnit.SECONDS)
++        .readTimeout(60, TimeUnit.SECONDS)
++        .writeTimeout(180, TimeUnit.SECONDS)
++        .build()
++
++    private val downloadHttp = OkHttpClient.Builder()
++        .connectTimeout(20, TimeUnit.SECONDS)
++        .readTimeout(120, TimeUnit.SECONDS)
++        .build()
++
++    data class Result(
++        val ok: Boolean,
++        val message: String,
++        val artifactFile: File? = null,
++        val runUrl: String? = null,
++        val durationSec: Long = 0,
++    )
++
++    /** 绑定状态（UI 用）。 */
++    suspend fun state(): GitHubBinding.State = binding.state()
++
++    data class AutoBindResult(
++        val ok: Boolean,
++        val message: String,
++        val login: String = "",
++        val owner: String = "",
++        val repo: String = "",
++        val branch: String = "",
++        val hasWorkflow: Boolean = false,
++    )
++
++    /**
++     * 一键绑定：**只需要 PAT**。
++     *
++     * 自动做三件事：
++     *  1. 校验 token（/user）
++     *  2. 在 token 可见的仓库里找有 push 权限、且已放 kai-job.yml 的那个
++     *  3. 写绑定（owner/repo/default_branch 自动填）
++     *
++     * 找不到带 workflow 的仓库时，仍然绑定最近的可写仓库，并提示用户去传 workflow。
++     */
++    suspend fun autoBind(pat: String): AutoBindResult = withContext(Dispatchers.IO) {
++        val clean = pat.trim()
++        if (clean.isBlank()) return@withContext AutoBindResult(false, "请填入 GitHub Token")
++
++        val gh = GitHubClient(clean)
++        val login = runCatching { gh.whoAmI() }.getOrNull()
++            ?: return@withContext AutoBindResult(false, "Token 无效或已过期（需要 repo 权限）")
++
++        // 先清理上次崩溃留下的孤儿仓库
++        val (cleaned, cleanMsg) = runCatching { provisioner.cleanupOrphans(clean) }
++            .getOrElse { 0 to "" }
++
++        // 自动建临时仓库（含 workflow），用户不需要任何手动配置
++        val ensured = provisioner.ensure(clean, login)
++        if (!ensured.ok) {
++            return@withContext AutoBindResult(false, ensured.message, login = login)
++        }
++
++        val repo = ensured.repo
++        AutoBindResult(
++            ok = true,
++            message = buildString {
++                append(ensured.message)
++                append("（账号 $login）")
++                if (cleaned > 0) append("\n已清理上次遗留的 $cleaned 个临时仓库")
++            },
++            login = login,
++            owner = repo?.owner ?: binding.state().owner,
++            repo = repo?.name ?: binding.state().repo,
++            branch = repo?.defaultBranch ?: binding.state().ref,
++            hasWorkflow = true,
++        )
++    }
++
++    /** 构建结束后回收临时仓库（默认删；失败不影响构建结果）。 */
++    suspend fun releaseRepo(): Pair<Boolean, String> = withContext(Dispatchers.IO) {
++        val pat = binding.token() ?: return@withContext false to "没有 PAT"
++        runCatching { provisioner.releaseCurrent(pat) }.getOrElse { false to (it.message ?: "回收失败") }
++    }
++
++    /** 手动清理孤儿仓库（面板按钮）。 */
++    suspend fun cleanupOrphans(): Pair<Int, String> = withContext(Dispatchers.IO) {
++        val pat = binding.token() ?: return@withContext 0 to "没有 PAT"
++        runCatching { provisioner.cleanupOrphans(pat) }.getOrElse { 0 to (it.message ?: "清理失败") }
++    }
++
++    /** 列出临时仓库。 */
++    suspend fun listManagedRepos(): List<GitHubClient.RepoInfo> = withContext(Dispatchers.IO) {
++        val pat = binding.token() ?: return@withContext emptyList()
++        runCatching { provisioner.listManaged(pat) }.getOrDefault(emptyList())
++    }
++
++    /** 状态面板数据：最近 runs + 当月用量。 */
++    data class Dashboard(
++        val ok: Boolean,
++        val message: String = "",
++        val login: String = "",
++        val repo: String = "",
++        val branch: String = "",
++        val runs: List<GitHubClient.Run> = emptyList(),
++        val usage: GitHubClient.Usage = GitHubClient.Usage(0, 0, 0, 0),
++    )
++
++    suspend fun dashboard(): Dashboard = withContext(Dispatchers.IO) {
++        val st = binding.state()
++        if (!st.bound) return@withContext Dashboard(false, "还没有绑定 GitHub")
++        val pat = binding.token() ?: return@withContext Dashboard(false, "PAT 解密失败，请重新绑定")
++        val gh = GitHubClient(pat)
++        val login = runCatching { gh.whoAmI() }.getOrNull() ?: st.login
++        val runs = runCatching { gh.recentRuns(st.owner, st.repo, st.workflow, 20) }.getOrDefault(emptyList())
++        val usage = runCatching { gh.usageThisMonth(st.owner, st.repo) }
++            .getOrDefault(GitHubClient.Usage(0, 0, 0, 0))
++        Dashboard(
++            ok = true,
++            login = login,
++            repo = "${st.owner}/${st.repo}",
++            branch = st.ref,
++            runs = runs,
++            usage = usage,
++        )
++    }
++
++    /**
++     * 校验绑定：token 有效 + repo 可读可写 + workflow 存在。
++     */
++    suspend fun verify(): Pair<Boolean, String> = withContext(Dispatchers.IO) {
++        val st = binding.state()
++        if (!st.bound) return@withContext false to "还没有绑定 GitHub"
++        val pat = binding.token() ?: return@withContext false to "PAT 解密失败，请重新绑定"
++        runCatching { GitHubClient(pat).probe(st.owner, st.repo, st.workflow) }
++            .getOrElse { false to (it.message ?: "校验失败") }
++    }
++
++    /**
++     * 执行一次云端构建。
++     *
++     * @param projectZip 已打包好的项目 zip
++     * @param capability 能力 id（对应 workflow 的 inputs.capability）
++     * @param install 产物是 APK 时是否拉起安装器（由调用方处理）
++     * @param onOutput 进度回调
++     */
++    suspend fun run(
++        token: String,                 // KAI 账号 token（平台接口用）
++        projectZip: File,
++        capability: String,
++        options: JsonObject? = null,
++        onOutput: suspend (String) -> Unit,
++    ): Result = withContext(Dispatchers.IO) {
++        val st = binding.state()
++        if (!st.bound) return@withContext Result(false, "还没有绑定 GitHub：请到「我的 → 云端环境」绑定 PAT 与仓库")
++        val pat = binding.token() ?: return@withContext Result(false, "PAT 解密失败，请重新绑定")
++        if (!KaiServerConfig.isConfigured) {
++            return@withContext Result(false, "没有配置 KAI 后端，无法中转项目文件")
++        }
++
++        val gh = GitHubClient(pat)
++        val base = KaiServerConfig.effectiveBaseUrl
++
++        // ---------- ① 上传项目 zip ----------
++        onOutput("上传项目到中转（${fmt(projectZip.length())}）…\n")
++        val up = createUpload(token, base, projectZip.length())
++            ?: return@withContext Result(false, "创建上传任务失败（会员功能或服务端未就绪）")
++        if (!putUpload(base, up.putUrl, projectZip, onOutput)) {
++            return@withContext Result(false, "项目上传失败")
++        }
++        onOutput("上传完成，触发 GitHub Actions…\n")
++
++        // ---------- ② dispatch ----------
++        val jobId = up.id
++        val inputs = buildMap {
++            put("job_id", jobId)
++            put("capability", capability)
++            put("input_url", base + up.getUrl)
++            put("output_name", options?.get("output_name")?.let { (it as? JsonPrimitive)?.contentOrNull } ?: "")
++        }
++        val dispatched = runCatching {
++            gh.dispatch(st.owner, st.repo, st.workflow, st.ref, inputs)
++        }.getOrElse {
++            return@withContext Result(false, "触发失败：${it.message}")
++        }
++        if (!dispatched) return@withContext Result(false, "触发失败（检查 PAT 的 Actions: write 权限）")
++
++        // ---------- ③ 轮询 ----------
++        val started = System.currentTimeMillis()
++        var run: GitHubClient.Run? = null
++        // dispatch 后 GitHub 要 1~5 秒才建出 run
++        for (i in 0 until 30) {
++            delay(2000)
++            run = runCatching { gh.latestRun(st.owner, st.repo, st.workflow) }.getOrNull()
++            if (run != null && run.id > 0) break
++            if (i == 10) onOutput("等待 GitHub 创建任务…（排队中）\n")
++        }
++        if (run == null || run.id == 0L) {
++            return@withContext Result(false, "GitHub 没有创建任务（检查 workflow 是否支持 workflow_dispatch）")
++        }
++        onOutput("任务已创建：${run.htmlUrl ?: run.id}\n")
++
++        var lastStatus = ""
++        val deadline = started + 45 * 60_000L
++        while (System.currentTimeMillis() < deadline) {
++            delay(5000)
++            val r = runCatching { gh.run(st.owner, st.repo, run!!.id) }.getOrNull() ?: continue
++            run = r
++            val stage = when {
++                r.status == "queued" -> "排队中"
++                r.status == "in_progress" -> "构建中"
++                r.done -> if (r.ok) "成功" else "失败(${r.conclusion})"
++                else -> r.status
++            }
++            if (stage != lastStatus) {
++                lastStatus = stage
++                val el = (System.currentTimeMillis() - started) / 1000
++                onOutput("[cloud-progress] stage=$stage elapsed=$el\n")
++                onOutput("状态：$stage（${el}s）\n")
++            }
++            if (r.done) break
++        }
++
++        val fin = run
++        if (fin == null || !fin.done) {
++            return@withContext Result(false, "构建超时（45 分钟），已停止轮询", runUrl = fin?.htmlUrl)
++        }
++        val durationSec = (System.currentTimeMillis() - started) / 1000
++        if (!fin.ok) {
++            return@withContext Result(
++                false,
++                "构建失败：${fin.conclusion ?: "unknown"}（${fin.htmlUrl ?: ""}）",
++                runUrl = fin.htmlUrl,
++                durationSec = durationSec,
++            )
++        }
++
++        // ---------- ④ 取 artifact ----------
++        val arts = runCatching { gh.artifacts(st.owner, st.repo, fin.id) }.getOrDefault(emptyList())
++            .filter { !it.expired }
++        if (arts.isEmpty()) {
++            return@withContext Result(false, "构建成功但没有产物（workflow 未上传 artifact）", runUrl = fin.htmlUrl)
++        }
++        val art = arts.maxByOrNull { it.size }!!
++        onOutput("产物：${art.name}（${fmt(art.size)}），准备下载…\n")
++
++        val signed = runCatching { gh.artifactSignedUrl(st.owner, st.repo, art.id) }.getOrNull()
++            ?: return@withContext Result(false, "拿不到产物下载地址", runUrl = fin.htmlUrl)
++
++        // ---------- ⑤ 换平台票据 + 分片下载 ----------
++        val local = File(context.cacheDir, "cloud-${jobId}-${art.name}.zip")
++        val ok = downloadViaPlatform(token, base, signed, local, art.size, onOutput)
++            ?: downloadDirect(gh, signed, local, onOutput)
++        if (ok != true) {
++            return@withContext Result(false, "产物下载失败", runUrl = fin.htmlUrl)
++        }
++
++        // ---------- ⑥ 回收临时仓库（失败不影响构建结果） ----------
++        val (released, relMsg) = runCatching { releaseRepo() }
++            .getOrElse { false to "回收跳过" }
++        if (released) onOutput("$relMsg\n")
++
++        Result(
++            ok = true,
++            message = "云端构建完成（${durationSec}s）" + if (released) "，临时仓库已回收" else "",
++            artifactFile = local,
++            runUrl = fin.htmlUrl,
++            durationSec = durationSec,
++        )
++    }
++
++    // ---------------- 平台交互 ----------------
++
++    private data class UploadTicket(val id: String, val putUrl: String, val getUrl: String)
++
++    private fun createUpload(token: String, base: String, size: Long): UploadTicket? = runCatching {
++        val body = """{"size":$size}"""
++        val r = platformHttp.newCall(
++            Request.Builder()
++                .url("$base/api/kai/cloud/upload")
++                .header("Authorization", "Bearer $token")
++                .header("Content-Type", "application/json")
++                .post(body.toRequestBody("application/json".toMediaType()))
++                .build(),
++        ).execute()
++        r.use {
++            if (!it.isSuccessful) return null
++            val o = json.parseToJsonElement(it.body?.string().orEmpty()) as? JsonObject ?: return null
++            val id = (o["id"] as? JsonPrimitive)?.contentOrNull ?: return null
++            val put = (o["put_url"] as? JsonPrimitive)?.contentOrNull ?: return null
++            val get = (o["get_url"] as? JsonPrimitive)?.contentOrNull ?: return null
++            UploadTicket(id, put, get)
++        }
++    }.getOrNull()
++
++    private suspend fun putUpload(
++        base: String,
++        putUrl: String,
++        file: File,
++        onOutput: suspend (String) -> Unit,
++    ): Boolean = runCatching {
++        val total = file.length()
++        // 单次 PUT（项目 zip 通常 < 50MB；平台请求体上限 100MB）
++        val req = Request.Builder()
++            .url(base + putUrl)
++            .put(file.asRequestBody("application/zip".toMediaType()))
++            .build()
++        onOutput("上传中（${fmt(total)}）…\n")
++        platformHttp.newCall(req).execute().use { it.isSuccessful }
++    }.getOrElse {
++        onOutput("上传失败：${it.message}\n")
++        false
++    }
++
++    /**
++     * 经平台反代分片下载。
++     * 返回 true=成功，false=失败，null=平台不可用（调用方回退直连）。
++     */
++    private suspend fun downloadViaPlatform(
++        token: String,
++        base: String,
++        signedUrl: String,
++        dest: File,
++        expectedSize: Long,
++        onOutput: suspend (String) -> Unit,
++    ): Boolean? {
++        // 换票据
++        val ticket = runCatching {
++            val enc = java.net.URLEncoder.encode(signedUrl, "UTF-8")
++            val r = platformHttp.newCall(
++                Request.Builder()
++                    .url("$base/api/kai/cloud/ticket?u=$enc")
++                    .header("Authorization", "Bearer $token")
++                    .get()
++                    .build(),
++            ).execute()
++            r.use {
++                if (!it.isSuccessful) return null
++                val o = json.parseToJsonElement(it.body?.string().orEmpty()) as? JsonObject ?: return null
++                (o["url"] as? JsonPrimitive)?.contentOrNull
++            }
++        }.getOrNull() ?: return null
++
++        return runCatching {
++            val chunk = 8L * 1024 * 1024
++            var offset = 0L
++            dest.parentFile?.mkdirs()
++            dest.outputStream().use { out ->
++                while (offset < expectedSize) {
++                    val end = minOf(offset + chunk, expectedSize) - 1
++                    val req = Request.Builder()
++                        .url(base + ticket)
++                        .header("Range", "bytes=$offset-$end")
++                        .get()
++                        .build()
++                    downloadHttp.newCall(req).execute().use { r ->
++                        if (!r.isSuccessful && r.code != 206) throw IOException("HTTP ${r.code}")
++                        val bytes = r.body?.bytes() ?: throw IOException("empty body")
++                        if (bytes.isEmpty()) throw IOException("empty chunk")
++                        out.write(bytes)
++                        offset += bytes.size
++                    }
++                    val pct = ((offset * 100) / expectedSize.coerceAtLeast(1)).toInt()
++                    if (pct % 20 < 20) onOutput("[cloud-progress] download=$pct\n")
++                }
++            }
++            true
++        }.getOrElse {
++            onOutput("平台反代下载失败（${it.message}），尝试直连…\n")
++            false
++        }
++    }
++
++    private suspend fun downloadDirect(
++        gh: GitHubClient,
++        signedUrl: String,
++        dest: File,
++        onOutput: suspend (String) -> Unit,
++    ): Boolean? = runCatching {
++        onOutput("直连 objects.githubusercontent.com 下载…\n")
++        val bytes = gh.downloadDirect(signedUrl) ?: return false
++        dest.writeBytes(bytes)
++        true
++    }.getOrElse {
++        onOutput("直连也失败：${it.message}\n")
++        false
++    }
++
++    private fun fmt(n: Long): String = when {
++        n < 1024 -> "$n B"
++        n < 1024 * 1024 -> "${n / 1024} KB"
++        n < 1024L * 1024 * 1024 -> String.format("%.1f MB", n / 1048576.0)
++        else -> String.format("%.2f GB", n / 1073741824.0)
++    }
++}
+diff --git a/app/src/main/java/com/mobileagent/tools/cloud/github/GitHubClient.kt b/app/src/main/java/com/mobileagent/tools/cloud/github/GitHubClient.kt
+new file mode 100644
+index 0000000..3f30f92
+--- /dev/null
++++ b/app/src/main/java/com/mobileagent/tools/cloud/github/GitHubClient.kt
+@@ -0,0 +1,440 @@
++package com.mobileagent.tools.cloud.github
++
++import java.io.IOException
++import java.util.concurrent.TimeUnit
++import kotlinx.serialization.json.Json
++import kotlinx.serialization.json.JsonArray
++import kotlinx.serialization.json.JsonObject
++import kotlinx.serialization.json.JsonPrimitive
++import kotlinx.serialization.json.buildJsonObject
++import kotlinx.serialization.json.contentOrNull
++import kotlinx.serialization.json.intOrNull
++import kotlinx.serialization.json.longOrNull
++import kotlinx.serialization.json.put
++import okhttp3.MediaType.Companion.toMediaType
++import okhttp3.OkHttpClient
++import okhttp3.Request
++import okhttp3.RequestBody.Companion.toRequestBody
++
++/**
++ * GitHub REST 直连（用户自己的 PAT，平台不参与）。
++ *
++ * 只实现云端环境需要的 4 个动作：
++ *  1. 校验 token / 探测 repo 与权限
++ *  2. workflow_dispatch 触发构建
++ *  3. 轮询 run 状态
++ *  4. 取 artifact 的 302 签名地址（交给平台反代下载，避免 objects.githubusercontent.com 国内不通）
++ *
++ * 注意：**这个类不经过 KAI 后端**。客户端 KaiEndpointGuard 只拦 /api/kai/ 与配置的 host，
++ * api.github.com 不在拦截范围，可以直接出网。
++ */
++class GitHubClient(
++    private val pat: String,
++    baseUrl: String = "https://api.github.com",
++) {
++    private val root = baseUrl.trimEnd('/')
++    private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
++
++    private val http: OkHttpClient = OkHttpClient.Builder()
++        .connectTimeout(20, TimeUnit.SECONDS)
++        .readTimeout(45, TimeUnit.SECONDS)
++        .writeTimeout(45, TimeUnit.SECONDS)
++        // 302 由我们自己处理（要拿 Location 交给平台反代）
++        .followRedirects(false)
++        .followSslRedirects(false)
++        .build()
++
++    data class Resp(val code: Int, val body: String, val location: String?) {
++        fun obj(): JsonObject? = runCatching {
++            Json.parseToJsonElement(body) as? JsonObject
++        }.getOrNull()
++        val ok get() = code in 200..299
++    }
++
++    private fun req(
++        method: String,
++        path: String,
++        body: String? = null,
++        accept: String = "application/vnd.github+json",
++    ): Resp {
++        val b = Request.Builder()
++            .url(if (path.startsWith("http")) path else root + path)
++            .header("Authorization", "Bearer $pat")
++            .header("Accept", accept)
++            .header("X-GitHub-Api-Version", "2022-11-28")
++            .header("User-Agent", "KAI-Android")
++        when (method) {
++            "GET" -> b.get()
++            "POST" -> b.post((body ?: "{}").toRequestBody("application/json".toMediaType()))
++            "PUT" -> b.put((body ?: "{}").toRequestBody("application/json".toMediaType()))
++            else -> b.method(method, (body ?: "").toRequestBody("application/json".toMediaType()))
++        }
++        http.newCall(b.build()).execute().use { r ->
++            return Resp(r.code, r.body?.string().orEmpty(), r.header("Location"))
++        }
++    }
++
++    /** 当前 token 对应的登录名；无效/过期返回 null。 */
++    fun whoAmI(): String? {
++        val r = req("GET", "/user")
++        if (!r.ok) return null
++        return (r.obj()?.get("login") as? JsonPrimitive)?.contentOrNull
++    }
++
++    data class RepoInfo(
++        val fullName: String,
++        val owner: String,
++        val name: String,
++        val defaultBranch: String,
++        val canPush: Boolean,
++        val private: Boolean,
++        val updatedAt: String?,
++        val description: String = "",
++        val topics: List<String> = emptyList(),
++        val id: Long = 0L,
++    )
++
++    /** 列出 token 可见的仓库（按最近推送排序）。 */
++    fun listRepos(perPage: Int = 100): List<RepoInfo> {
++        val r = req(
++            "GET",
++            "/user/repos?sort=pushed&direction=desc&per_page=$perPage&affiliation=owner,collaborator,organization_member",
++        )
++        if (!r.ok) return emptyList()
++        val arr = r.body.let { runCatching { Json.parseToJsonElement(it) as? JsonArray }.getOrNull() }
++            ?: return emptyList()
++        return arr.mapNotNull { el ->
++            val o = el as? JsonObject ?: return@mapNotNull null
++            val full = (o["full_name"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
++            val ownerObj = o["owner"] as? JsonObject
++            RepoInfo(
++                fullName = full,
++                owner = (ownerObj?.get("login") as? JsonPrimitive)?.contentOrNull
++                    ?: full.substringBefore('/'),
++                name = (o["name"] as? JsonPrimitive)?.contentOrNull ?: full.substringAfter('/'),
++                defaultBranch = (o["default_branch"] as? JsonPrimitive)?.contentOrNull ?: "main",
++                canPush = (o["permissions"]?.let { it as? JsonObject }?.get("push") as? JsonPrimitive)
++                    ?.contentOrNull == "true",
++                private = (o["private"] as? JsonPrimitive)?.contentOrNull == "true",
++                updatedAt = (o["pushed_at"] as? JsonPrimitive)?.contentOrNull,
++                description = (o["description"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
++                topics = (o["topics"] as? JsonArray)?.mapNotNull {
++                    (it as? JsonPrimitive)?.contentOrNull
++                }.orEmpty(),
++                id = (o["id"] as? JsonPrimitive)?.longOrNull ?: 0L,
++            )
++        }
++    }
++
++    /** 判断某个 workflow 文件是否存在于该分支。 */
++    fun workflowExists(owner: String, repo: String, workflow: String, ref: String = "main"): Boolean {
++        val r = req("GET", "/repos/$owner/$repo/actions/workflows/$workflow")
++        if (r.ok) return true
++        // 有些场景要按 ref 查文件
++        val f = req("GET", "/repos/$owner/$repo/contents/.github/workflows/$workflow?ref=$ref")
++        return f.ok
++    }
++
++    /**
++     * 自动发现可用仓库：token 可见 + 有 push 权限 + 存在 kai-job.yml。
++     * 找不到时返回空列表（调用方提示用户上传 workflow）。
++     */
++    fun discoverRepo(workflow: String = "kai-job.yml"): RepoInfo? {
++        val repos = listRepos(50).filter { it.canPush }
++        // 优先找已经有 workflow 的
++        for (rp in repos) {
++            if (workflowExists(rp.owner, rp.name, workflow, rp.defaultBranch)) return rp
++        }
++        // 其次返回最近更新的可写仓库（让用户知道要传 workflow）
++        return repos.firstOrNull()
++    }
++
++    /** 最近 N 次 workflow run（状态面板用）。 */
++    fun recentRuns(owner: String, repo: String, workflow: String, limit: Int = 20): List<Run> {
++        val r = req(
++            "GET",
++            "/repos/$owner/$repo/actions/workflows/$workflow/runs?per_page=$limit",
++        )
++        if (!r.ok) return emptyList()
++        val arr = (r.obj()?.get("workflow_runs") as? JsonArray) ?: return emptyList()
++        return arr.mapNotNull { (it as? JsonObject)?.let(::toRun) }
++    }
++
++    /** Actions 用量（当月）：按 run 时长累加，GitHub 无官方额度 API。 */
++    fun usageThisMonth(owner: String, repo: String): Usage {
++        val since = java.time.YearMonth.now().atDay(1).toString()
++        val r = req(
++            "GET",
++            "/repos/$owner/$repo/actions/runs?created=>=$since&per_page=100",
++        )
++        if (!r.ok) return Usage(0, 0, 0, 0)
++        val arr = (r.obj()?.get("workflow_runs") as? JsonArray) ?: return Usage(0, 0, 0, 0)
++        var total = 0L
++        var ok = 0
++        var fail = 0
++        var mins = 0L
++        for (el in arr) {
++            val o = el as? JsonObject ?: continue
++            val run = toRun(o)
++            if (!run.done) continue
++            total++
++            if (run.ok) ok++ else fail++
++            val sec = parseDurationSec(run.startedAt, run.updatedAt)
++            mins += (sec / 60).coerceAtLeast(1)
++        }
++        return Usage(runs = total.toInt(), ok = ok, failed = fail, minutes = mins)
++    }
++
++    data class Usage(val runs: Int, val ok: Int, val failed: Int, val minutes: Long)
++
++    private fun parseDurationSec(start: String?, end: String?): Long {
++        if (start.isNullOrBlank() || end.isNullOrBlank()) return 0
++        return runCatching {
++            val a = java.time.Instant.parse(start)
++            val b = java.time.Instant.parse(end)
++            java.time.Duration.between(a, b).seconds.coerceAtLeast(0)
++        }.getOrDefault(0)
++    }
++
++    /**
++     * 校验绑定是否可用：token 有效 + repo 可读 + Actions 可写（dispatch 权限）。
++     * 返回 (ok, 说明)。
++     */
++    fun probe(owner: String, repo: String, workflow: String): Pair<Boolean, String> {
++        val me = whoAmI() ?: return false to "Token 无效或已过期（401）"
++
++        val repoResp = req("GET", "/repos/$owner/$repo")
++        if (repoResp.code == 404) return false to "仓库不存在或无权限：$owner/$repo"
++        if (!repoResp.ok) return false to "读取仓库失败 HTTP ${repoResp.code}"
++        val rj = repoResp.obj()
++        val canPush = (rj?.get("permissions")?.let { it as? JsonObject }
++            ?.get("push") as? JsonPrimitive)?.contentOrNull == "true"
++        if (!canPush) return false to "Token 对该仓库没有写权限（需要 Actions: write）"
++
++        // workflow 文件是否存在（不存在时 dispatch 会 404）
++        val wf = req("GET", "/repos/$owner/$repo/actions/workflows/$workflow")
++        if (wf.code == 404) {
++            return false to "找不到 workflow：$workflow（需先把它提交到仓库）"
++        }
++        if (!wf.ok) return false to "读取 workflow 失败 HTTP ${wf.code}"
++
++        return true to "已连接：$owner/$repo · 登录 $me"
++    }
++
++    /** 触发 workflow。成功返回 true（GitHub 不返回 run_id，要另查）。 */
++    fun dispatch(owner: String, repo: String, workflow: String, ref: String, inputs: Map<String, String>): Boolean {
++        val body = buildJsonObject {
++            put("ref", ref)
++            put("inputs", buildJsonObject { inputs.forEach { (k, v) -> put(k, v) } })
++        }.toString()
++        val r = req("POST", "/repos/$owner/$repo/actions/workflows/$workflow/dispatches", body)
++        // 204 = 成功
++        return r.code == 204 || r.ok
++    }
++
++    data class Run(
++        val id: Long,
++        val status: String,       // queued | in_progress | completed
++        val conclusion: String?,  // success | failure | cancelled | null
++        val startedAt: String?,
++        val updatedAt: String?,
++        val htmlUrl: String?,
++        val name: String?,
++    ) {
++        val done get() = status == "completed"
++        val ok get() = conclusion == "success"
++    }
++
++    /** 查最近一次 workflow_dispatch 触发的 run（dispatch 后立刻查，取最新的）。 */
++    fun latestRun(owner: String, repo: String, workflow: String): Run? {
++        val r = req(
++            "GET",
++            "/repos/$owner/$repo/actions/workflows/$workflow/runs?event=workflow_dispatch&per_page=5",
++        )
++        if (!r.ok) return null
++        val arr = (r.obj()?.get("workflow_runs") as? JsonArray) ?: return null
++        val first = arr.firstOrNull() as? JsonObject ?: return null
++        return toRun(first)
++    }
++
++    fun run(owner: String, repo: String, runId: Long): Run? {
++        val r = req("GET", "/repos/$owner/$repo/actions/runs/$runId")
++        if (!r.ok) return null
++        return (r.obj())?.let { toRun(it) }
++    }
++
++    private fun toRun(o: JsonObject): Run = Run(
++        id = (o["id"] as? JsonPrimitive)?.longOrNull ?: 0L,
++        status = (o["status"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
++        conclusion = (o["conclusion"] as? JsonPrimitive)?.contentOrNull,
++        startedAt = (o["run_started_at"] as? JsonPrimitive)?.contentOrNull,
++        updatedAt = (o["updated_at"] as? JsonPrimitive)?.contentOrNull,
++        htmlUrl = (o["html_url"] as? JsonPrimitive)?.contentOrNull,
++        name = (o["name"] as? JsonPrimitive)?.contentOrNull,
++    )
++
++    data class Artifact(val id: Long, val name: String, val size: Long, val expired: Boolean)
++
++    fun artifacts(owner: String, repo: String, runId: Long): List<Artifact> {
++        val r = req("GET", "/repos/$owner/$repo/actions/runs/$runId/artifacts")
++        if (!r.ok) return emptyList()
++        val arr = (r.obj()?.get("artifacts") as? JsonArray) ?: return emptyList()
++        return arr.mapNotNull { el ->
++            val o = el as? JsonObject ?: return@mapNotNull null
++            Artifact(
++                id = (o["id"] as? JsonPrimitive)?.longOrNull ?: 0L,
++                name = (o["name"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
++                size = (o["size_in_bytes"] as? JsonPrimitive)?.longOrNull ?: 0L,
++                expired = (o["expired"] as? JsonPrimitive)?.contentOrNull == "true",
++            )
++        }
++    }
++
++    /**
++     * 取 artifact 的 302 签名地址（不跟随跳转）。
++     *
++     * 返回的 URL 指向 objects.githubusercontent.com（国内基本不通），
++     * 所以要交给平台 /api/kai/cloud/ticket 换成平台域名再下载。
++     */
++    fun artifactSignedUrl(owner: String, repo: String, artifactId: Long): String? {
++        val r = req(
++            "GET",
++            "/repos/$owner/$repo/actions/artifacts/$artifactId/zip",
++            accept = "application/vnd.github+json",
++        )
++        // 302 的 Location 就是带签名的直链；个别情况下 200 表示直接给内容（此时无 Location）
++        return r.location?.takeIf { it.isNotBlank() }
++    }
++
++    // ---------------- 临时仓库管理（KAI 自建自删） ----------------
++
++    /** 仓库名前缀：APP 只认这个特征名，避免误删用户自己的仓库。 */
++    companion object {
++        const val MANAGED_PREFIX = "kai-build-"
++        const val MANAGED_TOPIC = "kai-managed"
++        const val MANAGED_MARK = "KAI 自动创建的临时构建仓库"
++        val MANAGED_NAME = Regex("^kai-build-[a-z0-9]{8}$")
++    }
++
++    data class CreatedRepo(val owner: String, val name: String, val fullName: String, val branch: String, val id: Long)
++
++    /** 建私有仓库（auto_init 让默认分支立刻存在，才能提交 workflow）。 */
++    fun createRepo(name: String, private: Boolean = true): CreatedRepo? {
++        val body = buildJsonObject {
++            put("name", name)
++            put("private", private)
++            put("auto_init", true)
++            put("description", MANAGED_MARK)
++            put("has_issues", false)
++            put("has_projects", false)
++            put("has_wiki", false)
++        }.toString()
++        val r = req("POST", "/user/repos", body)
++        if (!r.ok) return null
++        val o = r.obj() ?: return null
++        val ownerObj = o["owner"] as? JsonObject
++        val owner = (ownerObj?.get("login") as? JsonPrimitive)?.contentOrNull ?: return null
++        val nm = (o["name"] as? JsonPrimitive)?.contentOrNull ?: return null
++        return CreatedRepo(
++            owner = owner,
++            name = nm,
++            fullName = "$owner/$nm",
++            branch = (o["default_branch"] as? JsonPrimitive)?.contentOrNull ?: "main",
++            id = (o["id"] as? JsonPrimitive)?.longOrNull ?: 0L,
++        )
++    }
++
++    /** 打标记 topic（删除前的第二重校验）。 */
++    fun setTopics(owner: String, repo: String, topics: List<String>): Boolean {
++        val body = buildJsonObject {
++            put("names", JsonArray(topics.map { JsonPrimitive(it) }))
++        }.toString()
++        val r = req("PUT", "/repos/$owner/$repo/topics", body)
++        return r.ok
++    }
++
++    /** 提交文件（Contents API）。文件已存在时带上 sha 覆盖。 */
++    fun putFile(
++        owner: String,
++        repo: String,
++        path: String,
++        content: String,
++        message: String,
++        branch: String,
++    ): Boolean {
++        val b64 = java.util.Base64.getEncoder().encodeToString(content.toByteArray(Charsets.UTF_8))
++        // 先查是否已存在，取 sha
++        val existing = req("GET", "/repos/$owner/$repo/contents/$path?ref=$branch")
++        val sha = if (existing.ok) {
++            (existing.obj()?.get("sha") as? JsonPrimitive)?.contentOrNull
++        } else null
++        val body = buildJsonObject {
++            put("message", message)
++            put("content", b64)
++            put("branch", branch)
++            if (sha != null) put("sha", sha)
++        }.toString()
++        val r = req("PUT", "/repos/$owner/$repo/contents/$path", body)
++        return r.ok
++    }
++
++    /** 取仓库详情（校验用）。 */
++    fun getRepo(owner: String, repo: String): RepoInfo? {
++        val r = req("GET", "/repos/$owner/$repo")
++        if (!r.ok) return null
++        val o = r.obj() ?: return null
++        val ownerObj = o["owner"] as? JsonObject
++        return RepoInfo(
++            fullName = (o["full_name"] as? JsonPrimitive)?.contentOrNull ?: "$owner/$repo",
++            owner = (ownerObj?.get("login") as? JsonPrimitive)?.contentOrNull ?: owner,
++            name = (o["name"] as? JsonPrimitive)?.contentOrNull ?: repo,
++            defaultBranch = (o["default_branch"] as? JsonPrimitive)?.contentOrNull ?: "main",
++            canPush = true,
++            private = (o["private"] as? JsonPrimitive)?.contentOrNull == "true",
++            updatedAt = (o["pushed_at"] as? JsonPrimitive)?.contentOrNull,
++            description = (o["description"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
++            topics = (o["topics"] as? JsonArray)?.mapNotNull {
++                (it as? JsonPrimitive)?.contentOrNull
++            }.orEmpty(),
++            id = (o["id"] as? JsonPrimitive)?.longOrNull ?: 0L,
++        )
++    }
++
++    /**
++     * 是否 KAI 自己创建的临时仓库。
++     *
++     * **三重校验，任一不满足就判否（宁可不删）**：
++     *  1. 名字严格匹配 `kai-build-[a-z0-9]{8}`
++     *  2. topic 含 `kai-managed`（或 description 含标记）
++     *  3. 调用方传入的 id 与远端一致（防同名冒名）
++     */
++    fun isManagedRepo(owner: String, repo: String, expectedId: Long = 0L): Boolean {
++        if (!MANAGED_NAME.matches(repo)) return false
++        val info = getRepo(owner, repo) ?: return false
++        val marked = info.topics.contains(MANAGED_TOPIC) ||
++            info.description.contains(MANAGED_MARK) ||
++            info.description.contains("KAI managed", ignoreCase = true)
++        if (!marked) return false
++        if (expectedId > 0 && info.id > 0 && info.id != expectedId) return false
++        return true
++    }
++
++    /** 删除仓库（调用方必须先跑 isManagedRepo）。 */
++    fun deleteRepo(owner: String, repo: String): Boolean {
++        val r = req("DELETE", "/repos/$owner/$repo")
++        // 204 = 成功；404 = 已不存在（视为成功）
++        return r.code == 204 || r.code == 404 || r.ok
++    }
++
++    /** 列出当前账号下所有 KAI 临时仓库（孤儿清理用）。 */
++    fun listManagedRepos(): List<RepoInfo> =
++        listRepos(100).filter { MANAGED_NAME.matches(it.name) }
++
++    /** 下载 artifact 原始字节（不走平台；仅当平台反代不可用时兜底）。 */
++    fun downloadDirect(signedUrl: String): ByteArray? = runCatching {
++        val b = Request.Builder().url(signedUrl).get().build()
++        http.newBuilder().followRedirects(true).build().newCall(b).execute().use { r ->
++            if (!r.isSuccessful) null else r.body?.bytes()
++        }
++    }.getOrNull()
++}
+diff --git a/app/src/main/java/com/mobileagent/tools/cloud/github/RepoProvisioner.kt b/app/src/main/java/com/mobileagent/tools/cloud/github/RepoProvisioner.kt
+new file mode 100644
+index 0000000..cbaffeb
+--- /dev/null
++++ b/app/src/main/java/com/mobileagent/tools/cloud/github/RepoProvisioner.kt
+@@ -0,0 +1,165 @@
++package com.mobileagent.tools.cloud.github
++
++import java.security.SecureRandom
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.withContext
++
++/**
++ * 临时构建仓库的**创建 / 复用 / 回收**。
++ *
++ * 设计原则（安全第一）：
++ *  - 仓库名固定特征：`kai-build-<8位随机>`，APP 只认这个模式；
++ *  - 建库时打 topic `kai-managed` + description 标记，删除前**三重校验**；
++ *  - **绝不删除**不满足全部校验的仓库（用户自己的仓库一律不动）；
++ *  - 崩溃自愈：每次启动/打开面板时扫一遍 `kai-build-*`，不是当前绑定的就清掉；
++ *  - 构建成功后按配置立即删除（默认删）。
++ */
++class RepoProvisioner(
++    private val binding: GitHubBinding,
++    private val context: android.content.Context,
++) {
++
++    companion object {
++        /** workflow 内容从 assets/kai-job.yml 读取（避免 Kotlin 字符串模板与 GitHub 表达式冲突）。 */
++        fun workflowYml(context: android.content.Context): String = runCatching {
++            context.assets.open("kai-job.yml").bufferedReader().use { it.readText() }
++        }.getOrElse { "" }
++
++        private const val ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
++
++        fun randomSuffix(): String {
++            val r = SecureRandom()
++            return (1..8).map { ALPHABET[r.nextInt(ALPHABET.length)] }.joinToString("")
++        }
++    }
++
++    data class EnsureResult(
++        val ok: Boolean,
++        val message: String,
++        val repo: GitHubClient.RepoInfo? = null,
++        val created: Boolean = false,
++    )
++
++    /**
++     * 确保有一个可用的临时仓库。
++     *
++     * 顺序：
++     *  1. 已绑定且仓库仍存在且校验通过 → 直接复用
++     *  2. 否则新建 `kai-build-xxxx`，打标记、传 workflow
++     */
++    suspend fun ensure(pat: String, login: String): EnsureResult = withContext(Dispatchers.IO) {
++        val gh = GitHubClient(pat)
++
++        // ① 复用已绑定的
++        val st = binding.state()
++        if (st.bound && st.owner == login) {
++            val existing = runCatching { gh.getRepo(st.owner, st.repo) }.getOrNull()
++            if (existing != null && gh.isManagedRepo(st.owner, st.repo)) {
++                // workflow 可能被清掉，补一次（幂等）
++                runCatching {
++                    gh.putFile(
++                        st.owner, st.repo, ".github/workflows/kai-job.yml",
++                        workflowYml(context), "chore: refresh kai workflow", existing.defaultBranch,
++                    )
++                }
++                return@withContext EnsureResult(true, "复用临时仓库 ${existing.fullName}", existing, created = false)
++            }
++            // 绑定失效（被删/被改名）→ 清掉绑定
++            binding.unbind()
++        }
++
++        // ② 新建
++        val name = GitHubClient.MANAGED_PREFIX + randomSuffix()
++        val created = runCatching { gh.createRepo(name, private = true) }.getOrNull()
++            ?: return@withContext EnsureResult(false, "创建临时仓库失败（检查 Token 是否有 repo 创建权限）")
++
++        // 打标记（失败不阻断，但删库校验会退回 description 判断）
++        runCatching { gh.setTopics(created.owner, created.name, listOf(GitHubClient.MANAGED_TOPIC)) }
++
++        // 传 workflow
++        val wfOk = runCatching {
++            gh.putFile(
++                created.owner, created.name, ".github/workflows/kai-job.yml",
++                workflowYml(context), "chore: add kai build workflow", created.branch,
++            )
++        }.getOrDefault(false)
++
++        binding.bind(
++            owner = created.owner,
++            repo = created.name,
++            pat = pat,
++            workflow = "kai-job.yml",
++            ref = created.branch,
++            login = login,
++        )
++        // 记下仓库 id，删除时做第三重校验
++        binding.rememberRepoId(created.id)
++
++        val info = runCatching { gh.getRepo(created.owner, created.name) }.getOrNull()
++        return@withContext EnsureResult(
++            ok = true,
++            message = if (wfOk) "已创建临时仓库 ${created.fullName}"
++            else "已创建 ${created.fullName}，但 workflow 提交失败（可能没有 Contents 写权限）",
++            repo = info,
++            created = true,
++        )
++    }
++
++    /**
++     * 删除当前绑定的临时仓库（构建完成后调用）。
++     *
++     * 安全：先跑 isManagedRepo 三重校验，不通过**拒绝删除**并返回原因。
++     */
++    suspend fun releaseCurrent(pat: String, force: Boolean = false): Pair<Boolean, String> =
++        withContext(Dispatchers.IO) {
++            val st = binding.state()
++            if (!st.bound) return@withContext true to "没有绑定的仓库"
++            val gh = GitHubClient(pat)
++
++            // 三重校验
++            val id = binding.repoId()
++            if (!gh.isManagedRepo(st.owner, st.repo, id)) {
++                // 不是我们的仓库 → 只解绑，不删
++                binding.unbind()
++                return@withContext true to "该仓库不是 KAI 创建的，已跳过删除（仅解除绑定）"
++            }
++
++            val ok = runCatching { gh.deleteRepo(st.owner, st.repo) }.getOrDefault(false)
++            if (ok || force) binding.unbind()
++            return@withContext ok to if (ok) "已删除临时仓库 ${st.owner}/${st.repo}" else "删除失败（权限不足？）"
++        }
++
++    /**
++     * 孤儿清理：把账号下所有 `kai-build-*` 且带标记、但**不是当前绑定**的仓库删掉。
++     *
++     * 典型场景：上次构建完 APP 被系统杀掉，没走到 release，仓库留在账号里。
++     */
++    suspend fun cleanupOrphans(pat: String): Pair<Int, String> = withContext(Dispatchers.IO) {
++        val gh = GitHubClient(pat)
++        val st = binding.state()
++        val all = runCatching { gh.listManagedRepos() }.getOrDefault(emptyList())
++        if (all.isEmpty()) return@withContext 0 to "没有孤儿仓库"
++
++        var deleted = 0
++        var skipped = 0
++        for (rp in all) {
++            if (st.bound && rp.owner == st.owner && rp.name == st.repo) continue // 当前在用
++            // 逐个再校验一次（listRepos 的 topics 可能没带）
++            if (!gh.isManagedRepo(rp.owner, rp.name, rp.id)) {
++                skipped++
++                continue
++            }
++            if (runCatching { gh.deleteRepo(rp.owner, rp.name) }.getOrDefault(false)) deleted++
++        }
++        val msg = buildString {
++            append("清理完成：删除 $deleted 个")
++            if (skipped > 0) append("，跳过 $skipped 个（校验不通过，可能是你自己的仓库）")
++        }
++        return@withContext deleted to msg
++    }
++
++    /** 列出账号下的临时仓库（面板展示 / 手动清理）。 */
++    suspend fun listManaged(pat: String): List<GitHubClient.RepoInfo> = withContext(Dispatchers.IO) {
++        runCatching { GitHubClient(pat).listManagedRepos() }.getOrDefault(emptyList())
++    }
++}
+diff --git a/app/src/main/java/com/mobileagent/ui/settings/GitHubBindingSection.kt b/app/src/main/java/com/mobileagent/ui/settings/GitHubBindingSection.kt
+new file mode 100644
+index 0000000..7ddf3cb
+--- /dev/null
++++ b/app/src/main/java/com/mobileagent/ui/settings/GitHubBindingSection.kt
+@@ -0,0 +1,326 @@
++package com.mobileagent.ui.settings
++
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.Spacer
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.width
++import androidx.compose.foundation.text.KeyboardOptions
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.filled.Cloud
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.OutlinedTextField
++import androidx.compose.material3.Text
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.rememberCoroutineScope
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.text.font.FontFamily
++import androidx.compose.ui.text.input.ImeAction
++import androidx.compose.ui.text.input.KeyboardType
++import androidx.compose.ui.text.input.PasswordVisualTransformation
++import androidx.compose.ui.unit.dp
++import com.mobileagent.tools.cloud.github.GitHubBinding
++import com.mobileagent.tools.cloud.github.GitHubBuildRunner
++import com.mobileagent.ui.components.KaiButton
++import com.mobileagent.ui.components.KaiButtonStyle
++import com.mobileagent.ui.components.KaiCaption
++import com.mobileagent.ui.components.KaiCard
++import com.mobileagent.ui.components.KaiColors
++import com.mobileagent.ui.components.KaiIconTile
++import com.mobileagent.ui.theme.Space
++import kotlinx.coroutines.launch
++
++/**
++ * 云端环境 · GitHub 通道（极简：**只填一个 Token**）。
++ *
++ * 绑定后自动建私有临时仓库 kai-build-xxxxxxxx、提交内置 workflow；
++ * 构建完成自动删库；崩溃遗留的孤儿仓库下次连接/打开面板时清理。
++ *
++ * 安全：PAT 只存本机 Keystore；删库前三重校验（名字模式 + 标记 + 仓库 id），
++ * 任一不满足就只解绑、不删。
++ */
++@Composable
++fun GitHubBindingSection(
++    runner: GitHubBuildRunner,
++    binding: GitHubBinding,
++    modifier: Modifier = Modifier,
++) {
++    val scope = rememberCoroutineScope()
++    var st by remember { mutableStateOf(GitHubBinding.State(false)) }
++    var pat by remember { mutableStateOf("") }
++    var busy by remember { mutableStateOf(false) }
++    var msg by remember { mutableStateOf("") }
++    var msgErr by remember { mutableStateOf(false) }
++    var dash by remember { mutableStateOf<GitHubBuildRunner.Dashboard?>(null) }
++    var repos by remember { mutableStateOf<List<com.mobileagent.tools.cloud.github.GitHubClient.RepoInfo>>(emptyList()) }
++
++    suspend fun reload() {
++        st = binding.state()
++        if (st.bound) {
++            dash = runCatching { runner.dashboard() }.getOrNull()
++            repos = runCatching { runner.listManagedRepos() }.getOrDefault(emptyList())
++        } else {
++            dash = null; repos = emptyList()
++        }
++    }
++    LaunchedEffect(Unit) { reload() }
++
++    Column(modifier = modifier.padding(horizontal = Space.l, vertical = Space.s)) {
++        if (!st.bound) {
++            KaiCard {
++                Text("填一个 GitHub Token 即可", style = MaterialTheme.typography.titleSmall)
++                Spacer(Modifier.height(4.dp))
++                Text(
++                    "APP 会自动建一个私有临时仓库跑构建，跑完就删。不用建仓库、不用写 workflow。" +
++                        "Token 只存在这台手机。",
++                    style = MaterialTheme.typography.bodySmall,
++                    color = MaterialTheme.colorScheme.onSurfaceVariant,
++                )
++                Spacer(Modifier.height(Space.m))
++                OutlinedTextField(
++                    value = pat, onValueChange = { pat = it.trim() },
++                    label = { Text("GitHub Token") },
++                    placeholder = { Text("ghp_... 或 github_pat_...") },
++                    singleLine = true,
++                    visualTransformation = PasswordVisualTransformation(),
++                    keyboardOptions = KeyboardOptions(
++                        keyboardType = KeyboardType.Password, imeAction = ImeAction.Done,
++                    ),
++                    modifier = Modifier.fillMaxWidth(),
++                )
++                Spacer(Modifier.height(Space.s))
++                KaiButton(
++                    text = if (busy) "连接中…" else "连接",
++                    onClick = {
++                        if (pat.isBlank()) { msg = "请填入 Token"; msgErr = true; return@KaiButton }
++                        scope.launch {
++                            busy = true
++                            val r = runner.autoBind(pat)
++                            msg = r.message; msgErr = !r.ok
++                            if (r.ok) pat = ""
++                            busy = false
++                            reload()
++                        }
++                    },
++                    modifier = Modifier.fillMaxWidth(),
++                )
++                Spacer(Modifier.height(Space.s))
++                KaiCaption(
++                    text = "Token 权限：Classic 勾 repo + workflow；" +
++                        "Fine-grained 勾 Actions: Read and write、Contents: Read and write、" +
++                        "Metadata: Read、Administration: Read and write（建/删仓库需要）。",
++                )
++            }
++        } else {
++            KaiCard {
++                Row(verticalAlignment = Alignment.CenterVertically) {
++                    KaiIconTile(
++                        icon = Icons.Default.Cloud,
++                        tint = KaiColors.success,
++                        container = KaiColors.success.copy(alpha = 0.12f),
++                    )
++                    Spacer(Modifier.width(Space.m))
++                    Column(Modifier.weight(1f)) {
++                        Text("已连接 GitHub", style = MaterialTheme.typography.titleSmall)
++                        Text(
++                            "${st.login} · ${st.owner}/${st.repo}",
++                            style = MaterialTheme.typography.bodySmall,
++                            color = MaterialTheme.colorScheme.onSurfaceVariant,
++                        )
++                        Text(
++                            "临时仓库 · 构建完自动删除",
++                            style = MaterialTheme.typography.bodySmall,
++                            color = MaterialTheme.colorScheme.onSurfaceVariant,
++                        )
++                    }
++                }
++                Spacer(Modifier.height(Space.s))
++                Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
++                    KaiButton(
++                        text = if (busy) "刷新中…" else "刷新",
++                        onClick = { scope.launch { busy = true; reload(); busy = false } },
++                        style = KaiButtonStyle.Secondary,
++                    )
++                    KaiButton(
++                        text = "解绑",
++                        onClick = {
++                            scope.launch {
++                                binding.unbind()
++                                msg = "已解绑（本机凭据已删除；临时仓库会在下次连接时清理）"
++                                msgErr = false
++                                reload()
++                            }
++                        },
++                        style = KaiButtonStyle.Text,
++                    )
++                }
++            }
++
++            dash?.let { d ->
++                if (d.ok) {
++                    Spacer(Modifier.height(Space.s))
++                    KaiCard {
++                        Text("本月用量（估算）", style = MaterialTheme.typography.titleSmall)
++                        Spacer(Modifier.height(6.dp))
++                        Row(horizontalArrangement = Arrangement.spacedBy(Space.l)) {
++                            Stat("运行", "${d.usage.runs}")
++                            Stat("成功", "${d.usage.ok}")
++                            Stat("失败", "${d.usage.failed}")
++                            Stat("分钟", "${d.usage.minutes}")
++                        }
++                        Spacer(Modifier.height(6.dp))
++                        KaiCaption(
++                            text = "GitHub 没有额度查询 API，这里按 run 时长累加估算；以 GitHub 账单为准。",
++                        )
++                    }
++                }
++
++                Spacer(Modifier.height(Space.s))
++                KaiCard {
++                    Text("GitHub Actions 状态", style = MaterialTheme.typography.titleSmall)
++                    Spacer(Modifier.height(8.dp))
++                    if (d.runs.isEmpty()) {
++                        KaiCaption(text = "还没有运行记录")
++                    } else {
++                        d.runs.take(10).forEach { r ->
++                            Row(
++                                modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
++                                verticalAlignment = Alignment.CenterVertically,
++                            ) {
++                                Text(
++                                    when {
++                                        r.status == "queued" -> "○"
++                                        r.status == "in_progress" -> "◐"
++                                        r.ok -> "✓"
++                                        else -> "✕"
++                                    },
++                                    color = when {
++                                        r.status == "queued" || r.status == "in_progress" -> KaiColors.info
++                                        r.ok -> KaiColors.success
++                                        else -> KaiColors.danger
++                                    },
++                                    style = MaterialTheme.typography.bodyMedium,
++                                )
++                                Spacer(Modifier.width(Space.s))
++                                Column(Modifier.weight(1f)) {
++                                    Text(
++                                        r.name?.takeIf { it.isNotBlank() } ?: "run #${r.id}",
++                                        style = MaterialTheme.typography.bodySmall,
++                                    )
++                                    Text(
++                                        buildString {
++                                            append(
++                                                when {
++                                                    r.status == "queued" -> "排队中"
++                                                    r.status == "in_progress" -> "构建中"
++                                                    r.conclusion == "success" -> "成功"
++                                                    r.conclusion == "cancelled" -> "已取消"
++                                                    r.conclusion != null -> "失败：${r.conclusion}"
++                                                    else -> r.status
++                                                },
++                                            )
++                                            r.updatedAt?.let { append(" · " + shortTime(it)) }
++                                        },
++                                        style = MaterialTheme.typography.labelSmall,
++                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
++                                    )
++                                }
++                                Text(
++                                    "#${r.id}",
++                                    style = MaterialTheme.typography.labelSmall,
++                                    fontFamily = FontFamily.Monospace,
++                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
++                                )
++                            }
++                        }
++                    }
++                }
++            }
++
++            Spacer(Modifier.height(Space.s))
++            KaiCard {
++                Text("临时仓库", style = MaterialTheme.typography.titleSmall)
++                Spacer(Modifier.height(4.dp))
++                KaiCaption(
++                    text = "只有名字形如 kai-build-xxxxxxxx 且带 kai-managed 标记的仓库会被清理；你自己的仓库不会被碰。",
++                )
++                Spacer(Modifier.height(8.dp))
++                if (repos.isEmpty()) {
++                    KaiCaption(text = "当前没有遗留的临时仓库")
++                } else {
++                    repos.forEach { rp ->
++                        Row(
++                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
++                            verticalAlignment = Alignment.CenterVertically,
++                        ) {
++                            Text(
++                                rp.fullName,
++                                style = MaterialTheme.typography.bodySmall,
++                                fontFamily = FontFamily.Monospace,
++                                modifier = Modifier.weight(1f),
++                            )
++                            if (st.owner == rp.owner && st.repo == rp.name) {
++                                Text(
++                                    "使用中",
++                                    style = MaterialTheme.typography.labelSmall,
++                                    color = KaiColors.success,
++                                )
++                            }
++                        }
++                    }
++                    Spacer(Modifier.height(8.dp))
++                    KaiButton(
++                        text = "清理遗留仓库",
++                        onClick = {
++                            scope.launch {
++                                busy = true
++                                val (n, m) = runner.cleanupOrphans()
++                                msg = m; msgErr = n == 0 && repos.isNotEmpty()
++                                busy = false
++                                reload()
++                            }
++                        },
++                        style = KaiButtonStyle.Secondary,
++                    )
++                }
++            }
++        }
++
++        if (msg.isNotBlank()) {
++            Spacer(Modifier.height(Space.s))
++            Text(
++                msg,
++                style = MaterialTheme.typography.bodySmall,
++                color = if (msgErr) KaiColors.warning else KaiColors.success,
++            )
++        }
++    }
++}
++
++@Composable
++private fun Stat(label: String, value: String) {
++    Column {
++        Text(
++            label,
++            style = MaterialTheme.typography.labelSmall,
++            color = MaterialTheme.colorScheme.onSurfaceVariant,
++        )
++        Text(value, style = MaterialTheme.typography.titleMedium)
++    }
++}
++
++/** 2026-12-05T03:12:45Z → 12-05 11:12 */
++private fun shortTime(iso: String): String = runCatching {
++    val inst = java.time.Instant.parse(iso)
++    val local = inst.atZone(java.time.ZoneId.systemDefault())
++    "%02d-%02d %02d:%02d".format(local.monthValue, local.dayOfMonth, local.hour, local.minute)
++}.getOrDefault(iso.take(16).replace("T", " "))
+diff --git a/app/src/main/java/com/mobileagent/ui/settings/SettingsMorePages.kt b/app/src/main/java/com/mobileagent/ui/settings/SettingsMorePages.kt
+index 1f74fe9..23f7bd2 100644
+--- a/app/src/main/java/com/mobileagent/ui/settings/SettingsMorePages.kt
++++ b/app/src/main/java/com/mobileagent/ui/settings/SettingsMorePages.kt
+@@ -585,6 +585,7 @@ fun CloudEnvironmentSettingsScreen(
+     onOpenMembership: () -> Unit = {},
+     viewModel: SettingsViewModel = hiltViewModel(),
+ ) {
++    val context = androidx.compose.ui.platform.LocalContext.current
+     val form by viewModel.form.collectAsStateWithLifecycle()
+     Column(
+         Modifier
+@@ -640,6 +641,28 @@ fun CloudEnvironmentSettingsScreen(
+             )
+         }
+ 
++        // ---------- GitHub 绑定（云端构建走用户自己的 Actions） ----------
++        KaiSectionHeader(
++            title = "构建通道",
++            caption = "绑定你自己的 GitHub 后，构建走你的 Actions 额度；不绑定时用官方通道",
++        )
++        val ghRunner = remember {
++            com.mobileagent.tools.cloud.github.GitHubBuildRunner(
++                context,
++                com.mobileagent.tools.cloud.github.GitHubBinding(
++                    context,
++                    com.mobileagent.security.KeystoreStore(),
++                ),
++            )
++        }
++        val ghBinding = remember {
++            com.mobileagent.tools.cloud.github.GitHubBinding(
++                context,
++                com.mobileagent.security.KeystoreStore(),
++            )
++        }
++        GitHubBindingSection(runner = ghRunner, binding = ghBinding)
++
+         KaiSectionHeader(title = "云端环境能帮你做什么")
+         KaiCaption(
+             text = "• 手机直接出 APK：不用在手机装 Android SDK / NDK / Gradle，云端帮你编好再传回\n" +
+diff --git a/app/src/test/java/com/mobileagent/agent/RepeatGuardTest.kt b/app/src/test/java/com/mobileagent/agent/RepeatGuardTest.kt
+new file mode 100644
+index 0000000..111db72
+--- /dev/null
++++ b/app/src/test/java/com/mobileagent/agent/RepeatGuardTest.kt
+@@ -0,0 +1,117 @@
++package com.mobileagent.agent
++
++import org.junit.After
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++/**
++ * 重复调用拦截的回归测试。
++ *
++ * 规则来自真实审计日志（716 条）：getenforce 49 次、adb 状态 40 次、
++ * 同一 APK 下载 34 次、截图三步各 26 次。
++ */
++class RepeatGuardTest {
++
++    @After
++    fun tearDown() = RepeatGuard.reset()
++
++    @Test
++    fun `前两次放行，第三次拦截`() {
++        val t = 1_000_000L
++        assertNull(RepeatGuard.check("getenforce", "{}", t))
++        assertNull(RepeatGuard.check("getenforce", "{}", t + 1000))
++        val blocked = RepeatGuard.check("getenforce", "{}", t + 2000)
++        assertNotNull(blocked)
++        assertTrue(blocked!!.contains("重复调用已拦截"))
++        assertTrue(blocked.contains("getenforce"))
++    }
++
++    @Test
++    fun `参数不同不拦截`() {
++        val t = 1_000_000L
++        RepeatGuard.check("exec", "{\"command\":\"ls /sdcard\"}", t)
++        RepeatGuard.check("exec", "{\"command\":\"ls /sdcard\"}", t + 100)
++        // 换了命令 → 不同指纹 → 放行
++        assertNull(RepeatGuard.check("exec", "{\"command\":\"ls /data\"}", t + 200))
++        assertNull(RepeatGuard.check("exec", "{\"command\":\"ls /data\"}", t + 300))
++    }
++
++    @Test
++    fun `参数空白差异视为相同`() {
++        val t = 1_000_000L
++        assertNull(RepeatGuard.check("exec", """{"command":"ls  /sdcard"}""", t))
++        assertNull(RepeatGuard.check("exec", """{ "command" : "ls  /sdcard" }""", t + 10))
++        assertNotNull(RepeatGuard.check("exec", """{"command":"ls /sdcard"}""", t + 20))
++    }
++
++    @Test
++    fun `超过窗口后计数清零`() {
++        val t = 1_000_000L
++        RepeatGuard.check("getenforce", "{}", t)
++        RepeatGuard.check("getenforce", "{}", t + 100)
++        RepeatGuard.check("getenforce", "{}", t + 200) // 拦截
++        // 过了窗口（120s）→ 重新计
++        assertNull(RepeatGuard.check("getenforce", "{}", t + 200_000))
++    }
++
++    @Test
++    fun `有副作用的工具永不拦截`() {
++        val t = 1_000_000L
++        for (tool in listOf("write_file", "tap", "sms_send", "app_control", "input_event")) {
++            repeat(5) {
++                assertNull("$tool 不应被去重", RepeatGuard.check(tool, "{\"a\":1}", t + it * 10L))
++            }
++        }
++    }
++
++    @Test
++    fun `force 参数可强制重复`() {
++        val t = 1_000_000L
++        RepeatGuard.check("getenforce", "{}", t)
++        RepeatGuard.check("getenforce", "{}", t + 10)
++        assertNotNull(RepeatGuard.check("getenforce", "{}", t + 20))
++        // 加 force → 放行
++        assertNull(RepeatGuard.check("getenforce", "{\"force\":true}", t + 30))
++    }
++
++    @Test
++    fun `拦截文案给出可执行指令`() {
++        val t = 1_000_000L
++        repeat(3) { RepeatGuard.check("screenshot", "{}", t + it * 10L) }
++        val msg = RepeatGuard.check("screenshot", "{}", t + 100)!!
++        assertTrue(msg.contains("换工具"))
++        assertTrue(msg.contains("force"))
++    }
++
++    @Test
++    fun `reset 清空状态`() {
++        val t = 1_000_000L
++        repeat(3) { RepeatGuard.check("getenforce", "{}", t + it * 10L) }
++        assertNotNull(RepeatGuard.check("getenforce", "{}", t + 100))
++        RepeatGuard.reset()
++        assertNull(RepeatGuard.check("getenforce", "{}", t + 200))
++        assertEquals(1, RepeatGuard.size())
++    }
++
++    @Test
++    fun `缓存不会无限增长`() {
++        val t = 1_000_000L
++        // 全部在窗口内（新鲜），时间清理清不掉 → 走硬上限淘汰
++        repeat(1000) { i ->
++            RepeatGuard.check("exec", "{\"command\":\"cmd$i\"}", t + i)
++        }
++        assertTrue("缓存应被硬上限约束，实际 ${RepeatGuard.size()}", RepeatGuard.size() <= 401)
++    }
++
++    @Test
++    fun `过期条目会被时间清理`() {
++        val t = 1_000_000L
++        repeat(500) { i -> RepeatGuard.check("exec", "{\"command\":\"old$i\"}", t + i) }
++        // 3 分钟后（全部过期）再调一次，触发清理
++        RepeatGuard.check("exec", "{\"command\":\"fresh\"}", t + 180_000)
++        assertTrue("过期项应被清掉，实际 ${RepeatGuard.size()}", RepeatGuard.size() < 10)
++    }
++}
